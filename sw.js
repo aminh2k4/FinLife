@@ -1,10 +1,11 @@
 const prefix='finlife-shell-'+self.registration.scope;
-const cacheName=prefix+'-1.1.0-shell-1';
+const cacheName=prefix+'-1.1.1-shell-1';
 const paths=['./','./index.html','./app.js','./model.js','./storage.js','./cloud.js','./cloud-session.js','./cloud-config.js','./style.css','./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png','./icons/apple.png','./icons/maskable.png'];
 self.addEventListener('install',event=>{
   event.waitUntil((async()=>{
     const cache=await caches.open(cacheName);
     await cache.addAll(paths.map(path=>new Request(new URL(path,self.registration.scope),{cache:'reload'})));
+    await self.skipWaiting();
   })());
 });
 self.addEventListener('activate',event=>{

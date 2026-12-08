@@ -3,7 +3,7 @@ import {firebase,initialProfile,syncDecision} from './cloud.js';
 import {readProfile,writeProfile} from './storage.js';
 
 export function cloudSession(config,db,changed,client=firebase(config),storage=localStorage) {
-  const sessionKey='finlife-auth-v1:'+config.projectId;
+  const sessionKey='finlife-username-auth-v1:'+config.projectId;
   let active=null, profile, queue=Promise.resolve(), syncing=null, status='idle';
   function serial(action) {
     const operation=queue.then(action);
@@ -26,19 +26,18 @@ export function cloudSession(config,db,changed,client=firebase(config),storage=l
     try { saved=JSON.parse(storage.getItem(sessionKey)); }
     catch { return; }
     if(typeof saved?.uid==='string' && /^[\w-]{1,128}$/.test(saved.uid) &&
-      typeof saved.refresh==='string' && typeof saved.token==='string') {
+      typeof saved.refresh==='string' && typeof saved.token==='string' && typeof saved.username==='string') {
       active=saved;
       profile=await reloadProfile();
-      update(active.verified?'waiting':'verify');
+      update('waiting');
     }
   }
-  async function authenticate(email,password,create) {
+  async function authenticate(username,password,create) {
     return serial(async()=>{
-      const session=await (create?client.register(email,password):client.signIn(email,password));
+      const session=await (create?client.register(username,password):client.signIn(username,password));
       remember(session);
       profile=await reloadProfile();
-      update(active.verified?'waiting':'verify');
-      if(create) await client.sendVerify(active);
+      update('waiting');
     });
   }
   async function useToken(force=false) {
@@ -51,7 +50,7 @@ export function cloudSession(config,db,changed,client=firebase(config),storage=l
   };
   const authExpired=error=>error.status===401 || ['TOKEN_EXPIRED','INVALID_REFRESH_TOKEN','USER_DISABLED','USER_NOT_FOUND'].includes(error.code);
   async function synchronize(resolution='') {
-    if(!active?.verified) return;
+    if(!active) return;
     if(!navigator.onLine) { update('offline'); return; }
     update('syncing');
     try {
@@ -98,15 +97,6 @@ export function cloudSession(config,db,changed,client=firebase(config),storage=l
         update('idle');
       });
     },
-    verify() {
-      return serial(async()=>{
-        remember(await client.recheck(active));
-        update(active.verified?'waiting':'verify');
-        return active.verified;
-      });
-    },
-    resend:()=>serial(async()=>client.sendVerify(await useToken())),
-    reset:email=>client.resetPassword(email),
     save(data,expected,firstCopy=false) {
       return serial(async()=>{
         const latest=await reloadProfile();

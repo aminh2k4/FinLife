@@ -1,7 +1,7 @@
 import * as M from './model.js';
 import {openStorage,load,save} from './storage.js';
 import cloudConfig from './cloud-config.js';
-import {configured} from './cloud.js';
+import {configured,usernamePattern} from './cloud.js';
 import {cloudSession} from './cloud-session.js';
 
 const main=document.querySelector('#main'), nav=document.querySelector('#nav'), dialog=document.querySelector('#dialog');
@@ -39,7 +39,7 @@ let offlineReady=false,timer,lastDay=today(),lastMinute='',formAction;
 
 const cloudStatus={
   idle:'Chỉ trên thiết bị',waiting:'Chờ đồng bộ',synced:'Đã đồng bộ',syncing:'Đang đồng bộ',
-  offline:'Ngoại tuyến · chờ đồng bộ',verify:'Chờ xác minh email',conflict:'Cần chọn bản dữ liệu',
+  offline:'Ngoại tuyến · chờ đồng bộ',conflict:'Cần chọn bản dữ liệu',
   reauth:'Cần đăng nhập lại',error:'Đồng bộ gặp lỗi'
 };
 function status() {
@@ -294,7 +294,6 @@ async function commit(next,transaction) {
   if(dialog.open && (formRevision!==state.revision || formOwner!==session?.uid)) {
     throw new Error('Sổ đã thay đổi. Hãy mở lại biểu mẫu để thao tác trên dữ liệu mới nhất.');
   }
-  if(session && !session.verified) throw new Error('Xác minh email trước khi ghi vào sổ tài khoản, hoặc đăng xuất để dùng sổ trên thiết bị.');
   M.validate(next);
   if(transaction) {
     const notices=M.warnings(state,next,transaction);
@@ -588,7 +587,7 @@ function taskDetail(key) {
   });
 }
 function settings() {
-  openForm('Cài đặt','<div class="stack">'+small('FinLife v1.1 · VNĐ')+
+  openForm('Cài đặt','<div class="stack">'+small('FinLife v1.1.1 · VNĐ')+
     btn('Tài khoản và đồng bộ','cloud-account')+
     '<p>Sao lưu toàn bộ sổ thành tệp JSON để lưu trong Tệp hoặc chuyển sang thiết bị khác.</p>'+
     actions(primary('Sao lưu JSON','export'),btn('Nhập bản sao lưu','import'),btn('Yêu cầu lưu giữ dữ liệu','persist'))+
@@ -649,13 +648,6 @@ async function action(action,key,button) {
   if(action==='settings') return settings();
   if(action==='cloud-account') return accountPanel();
   if(action==='cloud-login'||action==='cloud-register') return authForm(action==='cloud-register');
-  if(action==='cloud-reset') return resetForm();
-  if(action==='cloud-resend') { await cloud.resend();notify('Đã gửi lại email xác minh.');return; }
-  if(action==='cloud-verify') {
-    if(!await cloud.verify()) { notify('Email chưa được xác minh.');return; }
-    await syncCloud('',true);
-    return accountPanel();
-  }
   if(action==='cloud-now') { await syncCloud('',true);return accountPanel(); }
   if(action==='cloud-copy') return copyLocalBook();
   if(action==='cloud-guest-export') return exportBackup(await load(db));
@@ -823,14 +815,14 @@ boot().catch(error=>{
 });
 
 async function syncCloud(resolution='',interactive=false) {
-  if(!cloud?.view().session?.verified || (dialog.open && !interactive)) return;
+  if(!cloud?.view().session || (dialog.open && !interactive)) return;
   try { await cloud.sync(resolution); }
   catch(error) { if(interactive) notify(error.message); }
 }
 function accountPanel() {
   if(!cloud) {
     return openForm('Tài khoản và đồng bộ','<div class="stack">'+
-      '<p>Đăng nhập sẽ dùng cùng một sổ FinLife trên nhiều thiết bị.</p>'+
+      '<p>Dùng tên đăng nhập tự đặt và mật khẩu để mở cùng một sổ FinLife trên nhiều thiết bị.</p>'+
       '<p class="muted">Dịch vụ đồng bộ chưa được kết nối. Sổ hiện tại được lưu trên thiết bị này.</p></div>');
   }
   const {session,profile,status}=cloud.view();
@@ -838,57 +830,35 @@ function accountPanel() {
     return openForm('Tài khoản và đồng bộ','<div class="stack">'+
       '<p>Dùng cùng một tài khoản FinLife để mở sổ trên iPhone và máy tính.</p>'+
       actions(primary('Đăng nhập','cloud-login'),btn('Đăng ký','cloud-register'))+
-      btn('Quên mật khẩu','cloud-reset')+
       small('Sổ đang dùng trên thiết bị vẫn được giữ riêng. Sau khi đăng nhập, bạn có thể chọn sao chép hoặc nhập bản JSON.')+'</div>');
-  }
-  if(!session.verified) {
-    return openForm('Xác minh email','<div class="stack"><p class="account-meta">'+esc(session.email)+'</p>'+
-      '<p>Mở liên kết trong email xác minh, sau đó quay lại FinLife.</p>'+
-      actions(primary('Tôi đã xác minh','cloud-verify'),btn('Gửi lại email','cloud-resend'),btn('Đăng xuất','cloud-logout'))+'</div>');
   }
   const readyForCopy=guest?.revision>0&&!profile.head&&!profile.dirty&&profile.data.revision===0&&status==='synced';
   const choices=status==='conflict'?'<div class="warning stack"><p>Thiết bị này và đám mây có hai bản khác nhau. Sao lưu bản hiện tại rồi chọn bản bạn muốn giữ.</p>'+
     actions(btn('Sao lưu bản này','export'),btn('Dùng bản đám mây','cloud-choice','remote'),btn('Đưa bản này lên','cloud-choice','local'))+'</div>':'';
   openForm('Tài khoản và đồng bộ','<div class="stack">'+
-    '<div class="status-bar"><strong class="account-meta">'+esc(session.email)+'</strong><span class="local-chip">'+esc(cloudStatus[status])+'</span></div>'+
+    '<div class="status-bar"><strong class="account-meta">'+esc(session.username)+'</strong><span class="local-chip">'+esc(cloudStatus[status])+'</span></div>'+
     choices+actions(btn('Đồng bộ ngay','cloud-now'),status==='reauth'?primary('Đăng nhập lại','cloud-login'):'')+
     (readyForCopy?primary('Sao chép sổ trên thiết bị','cloud-copy'):guest?.revision>0?btn('Sao lưu sổ trước đăng nhập','cloud-guest-export'):'')+
     btn('Đăng xuất','cloud-logout')+'</div>');
 }
 function authForm(create) {
-  const email=cloud.view().session?.email??'';
+  const username=cloud.view().session?.username??'';
   const heading=create?'Đăng ký FinLife':'Đăng nhập FinLife';
   const passwordOptions={type:'password',extra:'autocomplete="'+(create?'new-password':'current-password')+'" '+(create?'minlength="8"':'')};
   openForm(heading,
-    (create?small('Sổ trong tài khoản được lưu trên thiết bị và trên Firebase để dùng trên nhiều máy.'):'')+
-    input('email','Email',email,{type:'email',extra:'autocomplete="username" autocapitalize="none"'})+
+    (create?small('Sổ trong tài khoản được lưu trên thiết bị và trên Firebase. Hãy lưu mật khẩu vì tài khoản này không có email để khôi phục.'):'')+
+    input('username','Tên đăng nhập',username,{placeholder:'Ví dụ minh123',extra:'pattern="'+usernamePattern+'" autocomplete="username" autocapitalize="none" spellcheck="false"'})+
+    (create?small('Dùng 3–24 ký tự gồm chữ không dấu, số hoặc dấu gạch dưới. Tên không phân biệt chữ hoa và chữ thường.'):'')+
     input('password','Mật khẩu','',passwordOptions)+
-    (create?input('confirmPassword','Nhập lại mật khẩu','',passwordOptions):btn('Quên mật khẩu','cloud-reset')),
+    (create?input('confirmPassword','Nhập lại mật khẩu','',passwordOptions):''),
     async data=>{
       const password=String(data.get('password')??'');
       if(create) need(password===data.get('confirmPassword'),'Hai mật khẩu chưa giống nhau.');
       if(create) need(password.length>=8,'Dùng mật khẩu từ 8 ký tự.');
-      try { await cloud.authenticate(value(data,'email'),password,create); }
-      catch(error) {
-        if(create&&cloud.view().session?.email===value(data,'email')&&!cloud.view().session.verified) {
-          notify(error.message);
-          accountPanel();
-          return;
-        }
-        throw error;
-      }
+      await cloud.authenticate(value(data,'username'),password,create);
       await syncCloud('',true);
       accountPanel();
     },heading);
-}
-function resetForm() {
-  openForm('Đặt lại mật khẩu',
-    input('email','Email tài khoản',cloud.view().session?.email??'',{type:'email',extra:'autocomplete="username"'}),
-    async data=>{
-      await cloud.reset(value(data,'email'));
-      notify('Nếu email đã đăng ký, hãy kiểm tra hộp thư để đặt lại mật khẩu.');
-      accountPanel();
-    },'Gửi email đặt lại');
 }
 async function copyLocalBook() {
   const book=await load(db);

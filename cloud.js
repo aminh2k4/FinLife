@@ -2,19 +2,24 @@ import {fresh,validate} from './model.js';
 
 const limit=5*1024*1024;
 const chunkBytes=384*1024;
+export const usernamePattern='[a-zA-Z0-9_]{3,24}';
+export function usernameAlias(value) {
+  const name=value.trim().toLowerCase();
+  if(!/^[a-z0-9_]{3,24}$/.test(name)) throw new Error('Tên đăng nhập cần 3–24 ký tự, chỉ dùng chữ không dấu, số hoặc dấu gạch dưới.');
+  return {name,email:name+'@finlife.invalid'};
+}
 export const configured=c=>/^[-a-z0-9]{3,40}$/.test(c.projectId) && /^AIza[\w-]{20,}$/.test(c.apiKey);
 export const initialProfile=()=>({stamp:0,data:fresh(),dirty:false,head:null,op:''});
 const msg={
-  EMAIL_EXISTS:'Email này có thể đã được đăng ký. Hãy đăng nhập hoặc đặt lại mật khẩu.',
-  INVALID_LOGIN_CREDENTIALS:'Email hoặc mật khẩu chưa đúng.',
-  INVALID_PASSWORD:'Email hoặc mật khẩu chưa đúng.',
-  EMAIL_NOT_FOUND:'Email hoặc mật khẩu chưa đúng.',
-  INVALID_EMAIL:'Địa chỉ email chưa hợp lệ.',
+  EMAIL_EXISTS:'Tên đăng nhập này đã được sử dụng. Hãy chọn tên khác hoặc đăng nhập.',
+  INVALID_LOGIN_CREDENTIALS:'Tên đăng nhập hoặc mật khẩu chưa đúng.',
+  INVALID_PASSWORD:'Tên đăng nhập hoặc mật khẩu chưa đúng.',
+  EMAIL_NOT_FOUND:'Tên đăng nhập hoặc mật khẩu chưa đúng.',
   WEAK_PASSWORD:'Mật khẩu chưa đáp ứng yêu cầu.',
   TOO_MANY_ATTEMPTS_TRY_LATER:'Bạn đã thử nhiều lần. Hãy thử lại sau.',
-  OPERATION_NOT_ALLOWED:'Dự án chưa bật đăng nhập bằng email và mật khẩu.',
+  OPERATION_NOT_ALLOWED:'Dịch vụ xác thực FinLife chưa được bật.',
   API_KEY_INVALID:'Cấu hình Firebase chưa hợp lệ.',
-  PERMISSION_DENIED:'Không thể truy cập sổ đám mây. Hãy kiểm tra xác minh email và cấu hình Firebase.',
+  PERMISSION_DENIED:'Không thể truy cập sổ đám mây. Hãy kiểm tra cấu hình Firebase.',
   RESOURCE_EXHAUSTED:'Dịch vụ đồng bộ đang chạm giới hạn sử dụng. Bản trên thiết bị vẫn được giữ.',
   TOKEN_EXPIRED:'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.',
   INVALID_REFRESH_TOKEN:'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.',
@@ -100,37 +105,27 @@ export function firebase(config,fetcher=fetch) {
     return payload;
   }
   const auth=(route,body)=>request('https://identitytoolkit.googleapis.com/v1/accounts:'+route+'?key='+key,{method:'POST',body});
-  const toSession=(r,email=r.email)=>({
-    uid:r.localId??r.user_id, email, token:r.idToken??r.id_token,
+  const toSession=(r,username)=>({
+    uid:r.localId??r.user_id, username, token:r.idToken??r.id_token,
     refresh:r.refreshToken??r.refresh_token, expires:Date.now()+Number(r.expiresIn??r.expires_in)*1000
   });
-  async function checkSession(session) {
-    const response=await auth('lookup',{idToken:session.token});
-    const user=response.users?.find(user=>user.localId===session.uid);
-    if(!user) throw failure('TOKEN_EXPIRED');
-    return {...session,email:user.email??session.email,verified:user.emailVerified===true};
+  async function passwordAuth(route,username,password) {
+    const {name,email}=usernameAlias(username);
+    const response=await auth(route,{email,password,returnSecureToken:true});
+    return toSession(response,name);
   }
   const base=uid=>'finlifeBooks/'+encodeURIComponent(uid);
   const partPath=(uid,i)=>base(uid)+'/parts/chunk-'+i;
   const api={
-    async signIn(email,password) {
-      return checkSession(toSession(await auth('signInWithPassword',{email,password,returnSecureToken:true})));
-    },
-    async register(email,password) {
-      return {...toSession(await auth('signUp',{email,password,returnSecureToken:true})),verified:false};
-    },
+    signIn:(username,password)=>passwordAuth('signInWithPassword',username,password),
+    register:(username,password)=>passwordAuth('signUp',username,password),
     async refresh(session) {
       const body=new URLSearchParams({grant_type:'refresh_token',refresh_token:session.refresh});
       const response=await request('https://securetoken.googleapis.com/v1/token?key='+key,{method:'POST',body});
-      const next=toSession(response,session.email);
+      const next=toSession(response,session.username);
       if(next.uid!==session.uid) throw failure('TOKEN_EXPIRED');
-      return {...next,verified:session.verified};
+      return next;
     },
-    async recheck(session) {
-      return checkSession(await api.refresh(session));
-    },
-    sendVerify:session=>auth('sendOobCode',{requestType:'VERIFY_EMAIL',idToken:session.token}),
-    resetPassword:email=>auth('sendOobCode',{requestType:'PASSWORD_RESET',email}),
     async head(session) {
       const result=await request(endpoint+'/'+base(session.uid),{token:session.token,missing:true});
       if(!result) return null;
