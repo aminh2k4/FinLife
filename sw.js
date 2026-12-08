@@ -1,5 +1,5 @@
 const prefix='finlife-shell-'+self.registration.scope;
-const cacheName=prefix+'-1.2.1-shell-1';
+const cacheName=prefix+'-1.2.2-shell-1';
 const paths=['./','./index.html','./app.js','./model.js','./storage.js','./local-account.js','./style.css','./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png','./icons/apple.png','./icons/maskable.png'];
 self.addEventListener('install',event=>{
   event.waitUntil((async()=>{

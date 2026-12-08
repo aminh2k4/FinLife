@@ -208,3 +208,6 @@ body:has(dialog[open]){overflow:hidden}
 .jar-projection .item>div:last-child{max-width:55%;flex-basis:auto}
 .month-due{margin-bottom:10px;padding:9px 0;border-bottom:1px solid var(--line)}
 .payment-fields{margin-top:12px}
+.remember-option{padding:5px 12px 11px;border:1px solid var(--line);border-radius:9px}
+.remember-option .check{align-items:center}
+.remember-option input{flex:none}

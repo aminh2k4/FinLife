@@ -30,7 +30,7 @@ const repeatTypes={none:'Một lần',daily:'Theo ngày',weekly:'Theo tuần',mo
 const priorities={low:'Thấp',normal:'Bình thường',high:'Cao'};
 const taskStates={todo:'Chưa làm',doing:'Đang thực hiện',done:'Hoàn thành'};
 const tabs=[['home','Tổng quan','M3 10 12 3l9 7v10H3zM9 20v-6h6v6'],['money','Thu chi','M3 6h18v13H3zM3 10h18m-5 5h2'],['jars','Các hũ','M7 3h10M8 3v4l-3 4v10h14V11l-3-4V3M5 12h14'],['debts','Khoản nợ','M5 3h14v18l-3-2-4 2-4-2-3 2zM8 8h8m-8 4h8'],['calendar','Lịch','M3 5h18v16H3zM8 3v4m8-4v4M3 10h18m-14 4h3m4 0h3m-10 3h3']];
-let db,state,accounts,session,formRevision,formOwner;
+let db,state,accounts,session,sessionChannel,formRevision,formOwner;
 let tab='home',moneyTab='ledger',calMode='month',calDate=today(),jarMonth=M.monthKey(today()),debtTab='out';
 let reportMode='month',reportDate=today(),customFrom=M.monthStart(today()),customTo=today(),forecastMode='calendar';
 let filter={query:'',type:'',account:'',category:'',from:'',to:''},archived=false;
@@ -312,6 +312,7 @@ async function commit(next,transaction) {
       else state=await load(db);
       render();
     }
+    if(error.code==='session') await checkRememberedSession();
     throw error;
   }
   if(dialog.open) dialog.close();
@@ -641,7 +642,7 @@ function taskDetail(key) {
   });
 }
 function settings() {
-  openForm('Cài đặt','<div class="stack">'+small('FinLife v1.2.1 · VNĐ')+
+  openForm('Cài đặt','<div class="stack">'+small('FinLife v1.2.2 · VNĐ')+
     btn('Tài khoản FinLife','local-account')+
     '<p>Sao lưu toàn bộ sổ thành tệp JSON để lưu trong Tệp hoặc chuyển sang thiết bị khác.</p>'+
     actions(primary('Sao lưu JSON','export'),btn('Nhập bản sao lưu','import'),btn('Yêu cầu lưu giữ dữ liệu','persist'))+
@@ -705,10 +706,14 @@ async function action(action,key,button) {
   if(action==='local-account') return accountPanel();
   if(action==='local-login'||action==='local-register') return authForm(action==='local-register');
   if(action==='local-logout') {
-    const guest=await load(db);
-    switchBook(null,guest);
-    dialog.close();
-    notify('Đã đăng xuất.');
+    formPending=true;
+    try {
+      const guest=await load(db);
+      if(await accounts.forget(session)) sessionChannel?.postMessage('changed');
+      switchBook(null,guest);
+      dialog.close();
+      notify('Đã đăng xuất.');
+    } finally { formPending=false; }
     return;
   }
   if(action==='export') return exportBackup();
@@ -849,7 +854,13 @@ function refreshTime() {
 }
 window.addEventListener('online',status);
 window.addEventListener('offline',status);
-document.addEventListener('visibilitychange',refreshTime);
+function onReturn() {
+  refreshTime();
+  if(!document.hidden) checkRememberedSession().catch(error=>notify(error.message));
+}
+document.addEventListener('visibilitychange',onReturn);
+window.addEventListener('focus',onReturn);
+window.addEventListener('pageshow',onReturn);
 setInterval(refreshTime,15000);
 dialog.addEventListener('cancel',event=>{ if(formPending) event.preventDefault(); });
 dialog.addEventListener('close',()=>render());
@@ -857,6 +868,17 @@ async function boot() {
   db=await openStorage();
   accounts=localAccounts(localRecords(db));
   state=await load(db);
+  try {
+    if('BroadcastChannel' in window) {
+      sessionChannel=new BroadcastChannel('finlife-account-session');
+      sessionChannel.onmessage=()=>checkRememberedSession().catch(error=>notify(error.message));
+    }
+  } catch { sessionChannel=null; }
+  try {
+    session=await accounts.restoreRemembered();
+    if(session) state=session.book;
+  } catch { notify('Không thể mở phiên ghi nhớ. Hãy đăng nhập lại.'); }
+  status();
   render();
   if(!('serviceWorker' in navigator)) { connection.textContent='Cần HTTPS để mở ngoại tuyến';return; }
   try {
@@ -871,6 +893,15 @@ boot().catch(error=>{
   connection.textContent='Lỗi lưu trữ';
 });
 
+async function checkRememberedSession() {
+  const ticket=session?.ticket;
+  if(!ticket || await accounts.isCurrent({ticket})) return;
+  const guest=await load(db);
+  if(session?.ticket!==ticket) return;
+  if(dialog.open) dialog.close();
+  switchBook(null,guest);
+  notify('Phiên ghi nhớ đã kết thúc.');
+}
 function switchBook(identity,book) {
   session=identity;
   state=book;
@@ -884,7 +915,7 @@ function switchBook(identity,book) {
 
 function accountPanel() {
   const body=session?
-    '<div class="account-summary"><strong class="account-meta">'+esc(session.username)+'</strong>'+small('Sổ tài khoản trên thiết bị này')+'</div>'+
+    '<div class="account-summary"><strong class="account-meta">'+esc(session.username)+'</strong>'+small(session.ticket?'Đang ghi nhớ đăng nhập trên thiết bị này':'Sổ tài khoản trên thiết bị này')+'</div>'+
     actions(btn('Sao lưu sổ tài khoản','export'),btn('Đăng xuất','local-logout')):
     '<p>Dùng tên tự đặt và mật khẩu để mở sổ cá nhân trên thiết bị này.</p>'+
     '<div class="auth-actions">'+primary('Đăng nhập','local-login')+btn('Đăng ký','local-register')+'</div>';
@@ -899,15 +930,23 @@ function authForm(create) {
     (create?input('confirmPassword','Nhập lại mật khẩu','',passwordOptions)+
       small('Tên gồm 3–24 ký tự chữ không dấu, số hoặc dấu gạch dưới. Mật khẩu cần ít nhất 8 ký tự.')+
       (state.revision>0?checkbox('copyGuest','Sao chép sổ đang dùng vào tài khoản'):''):'')+
+    '<div class="remember-option">'+checkbox('remember','Ghi nhớ đăng nhập trên thiết bị này')+
+    small('Ai dùng cùng trình duyệt có thể mở sổ cho đến khi bạn đăng xuất.')+'</div>'+
     btn(create?'Đã có tài khoản? Đăng nhập':'Tạo tài khoản','local-'+(create?'login':'register'),'','plain auth-switch'),
     async data=>{
       const password=String(data.get('password')??'');
       if(create) need(password===data.get('confirmPassword'),'Hai mật khẩu chưa giống nhau.');
       const username=value(data,'username');
       const initial=create&&data.has('copyGuest')?await load(db):undefined;
-      const identity=await (create?accounts.register(username,password,initial):accounts.login(username,password));
+      let identity=await (create?accounts.register(username,password,initial):accounts.login(username,password));
+      const remember=data.has('remember');
+      let rememberFailed=false;
+      try {
+        identity=await accounts.remember(identity,remember);
+        sessionChannel?.postMessage('changed');
+      } catch { rememberFailed=remember; }
       switchBook(identity,identity.book);
       dialog.close();
-      notify(create?'Đã tạo tài khoản và đăng nhập.':'Đã đăng nhập.');
+      notify(rememberFailed?'Đã đăng nhập. Trình duyệt chưa lưu được phiên ghi nhớ.':create?'Đã tạo tài khoản và đăng nhập.':'Đã đăng nhập.');
     },create?'Đăng ký':'Đăng nhập');
 }

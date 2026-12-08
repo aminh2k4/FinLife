@@ -83,8 +83,33 @@ export function localAccounts(records) {
     if(!record) throw new Error('Không tìm thấy sổ của tài khoản trên thiết bị này.');
     const next=validate({...input,revision:book.revision+1});
     const payload=await seal(username,key,next);
-    await records.write(id,{...record,...payload},book.revision);
+    await records.write(id,{...record,...payload},book.revision,session.ticket);
     return {...session,book:next};
   }
-  return {register,login,refresh,save};
+  async function remember(session,enabled) {
+    if(!enabled) {
+      await records.setSession(null);
+      return session;
+    }
+    const {username,key}=session;
+    const ticket=crypto.randomUUID();
+    await records.setSession({username,key,ticket});
+    return {...session,ticket};
+  }
+  async function isCurrent(session) {
+    return !session.ticket || (await records.readSession())?.ticket===session.ticket;
+  }
+  async function restoreRemembered() {
+    const remembered=await records.readSession();
+    if(typeof remembered?.ticket!=='string') return null;
+    try {
+      const session=await refresh(remembered);
+      return await isCurrent(session)?session:null;
+    } catch {
+      await records.setSession(null,remembered.ticket);
+      return null;
+    }
+  }
+  const forget=session=>session?.ticket ? records.setSession(null,session.ticket) : Promise.resolve(false);
+  return {register,login,refresh,save,remember,isCurrent,restoreRemembered,forget};
 }
