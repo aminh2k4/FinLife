@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; manifest-src 'self'; worker-src 'self'; form-action 'self'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; form-action 'self'; base-uri 'none'">
 <meta name="theme-color" content="#101010">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -19,10 +19,10 @@
 <div id="frame">
   <header class="masthead">
     <button class="brand plain" data-action="tab" data-id="home" aria-label="FinLife, tổng quan"><span class="mark">FL</span><span>FinLife</span></button>
-    <div class="mast-actions"><span id="connection" role="status">Đang mở…</span><button class="icon-button" data-action="cloud-account" aria-label="Tài khoản đồng bộ" title="Tài khoản đồng bộ">♙</button><button class="icon-button" data-action="settings" aria-label="Cài đặt" title="Cài đặt">⚙</button></div>
+    <div class="mast-actions"><span id="connection" role="status">Đang mở…</span><button id="account-trigger" class="account-trigger" data-action="local-account" aria-label="Tài khoản FinLife"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3"></circle><path d="M5 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1"></path></svg><span id="account-label">Tài khoản</span></button><button class="icon-button" data-action="settings" aria-label="Cài đặt" title="Cài đặt">⚙</button></div>
   </header>
-  <main id="main" tabindex="-1"><p>Đang mở sổ FinLife…</p></main>
   <nav id="nav" aria-label="Điều hướng chính"></nav>
+  <main id="main" tabindex="-1"><p>Đang mở sổ FinLife…</p></main>
 </div>
 <dialog id="dialog" aria-labelledby="dialog-heading"></dialog>
 <div id="toast" role="status"></div>

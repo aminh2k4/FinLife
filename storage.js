@@ -40,37 +40,33 @@ export function save(db, state, expectedRevision) {
   });
 }
 
-function profileKey(project,uid) {
-  return 'cloud:'+project+':'+uid;
-}
-export function readProfile(db,project,uid) {
-  return new Promise((resolve,reject)=>{
-    const request=db.transaction(storeName).objectStore(storeName).get(profileKey(project,uid));
-    request.onsuccess=()=>{
-      try {
-        const result=request.result;
-        if(result) validate(result.data);
-        resolve(result);
-      } catch(error) { reject(error); }
-    };
-    request.onerror=()=>reject(request.error);
-  });
-}
-export function writeProfile(db,project,uid,profile) {
-  validate(profile.data);
-  const next={...profile,stamp:profile.stamp+1};
-  return new Promise((resolve,reject)=>{
-    const tx=db.transaction(storeName,'readwrite');
-    const store=tx.objectStore(storeName);
-    const key=profileKey(project,uid), request=store.get(key);
-    let conflict=false;
-    request.onsuccess=()=>{
-      if((request.result?.stamp??0)!==profile.stamp) {
-        conflict=true;
-        tx.abort();
-      } else store.put(next,key);
-    };
-    tx.onabort=()=>reject(conflict ? Object.assign(new Error('Sổ vừa thay đổi ở cửa sổ khác.'),{code:'revision'}) : tx.error??new Error('Không thể lưu sổ.'));
-    tx.oncomplete=()=>resolve(next);
-  });
+export function localRecords(db) {
+  return {
+    read(key) {
+      return new Promise((resolve,reject)=>{
+        const request=db.transaction(storeName).objectStore(storeName).get(key);
+        request.onsuccess=()=>resolve(request.result);
+        request.onerror=()=>reject(request.error);
+      });
+    },
+    write(key,record,expected) {
+      return new Promise((resolve,reject)=>{
+        const tx=db.transaction(storeName,'readwrite');
+        const store=tx.objectStore(storeName);
+        const request=store.get(key);
+        let failure;
+        request.onsuccess=()=>{
+          if((request.result?.revision??null)!==expected) {
+            failure=Object.assign(
+              new Error(expected===null?'Tên đăng nhập này đã được dùng trên thiết bị.':'Sổ vừa thay đổi trong cửa sổ khác. Hãy thực hiện lại thao tác.'),
+              {code:expected===null?'duplicate':'revision'}
+            );
+            tx.abort();
+          } else store.put(record,key);
+        };
+        tx.onabort=()=>reject(failure??tx.error??new Error('Không thể lưu sổ trên thiết bị.'));
+        tx.oncomplete=()=>resolve();
+      });
+    }
+  };
 }

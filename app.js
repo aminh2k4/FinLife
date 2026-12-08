@@ -1,11 +1,10 @@
 import * as M from './model.js';
-import {openStorage,load,save} from './storage.js';
-import cloudConfig from './cloud-config.js';
-import {configured,usernamePattern} from './cloud.js';
-import {cloudSession} from './cloud-session.js';
+import {openStorage,load,save,localRecords} from './storage.js';
+import {localAccounts,usernamePattern} from './local-account.js';
 
 const main=document.querySelector('#main'), nav=document.querySelector('#nav'), dialog=document.querySelector('#dialog');
 const connection=document.querySelector('#connection'), toast=document.querySelector('#toast');
+const accountLabel=document.querySelector('#account-label');
 const today=()=>M.dateKey();
 const vnd=new Intl.NumberFormat('vi-VN');
 const fmt=n=>n==null ? '—' : vnd.format(n)+' ₫';
@@ -31,21 +30,15 @@ const repeatTypes={none:'Một lần',daily:'Theo ngày',weekly:'Theo tuần',mo
 const priorities={low:'Thấp',normal:'Bình thường',high:'Cao'};
 const taskStates={todo:'Chưa làm',doing:'Đang thực hiện',done:'Hoàn thành'};
 const tabs=[['home','Tổng quan','M3 10 12 3l9 7v10H3zM9 20v-6h6v6'],['money','Thu chi','M3 6h18v13H3zM3 10h18m-5 5h2'],['jars','Các hũ','M7 3h10M8 3v4l-3 4v10h14V11l-3-4V3M5 12h14'],['debts','Khoản nợ','M5 3h14v18l-3-2-4 2-4-2-3 2zM8 8h8m-8 4h8'],['calendar','Lịch','M3 5h18v16H3zM8 3v4m8-4v4M3 10h18m-14 4h3m4 0h3m-10 3h3']];
-let db,state,guest,cloud,formRevision,formOwner;
+let db,state,accounts,session,formRevision,formOwner;
 let tab='home',moneyTab='ledger',calMode='month',calDate=today(),jarMonth=M.monthKey(today()),debtTab='out';
 let reportMode='month',reportDate=today(),customFrom=M.monthStart(today()),customTo=today(),forecastMode='calendar';
 let filter={query:'',type:'',account:'',category:'',from:'',to:''},archived=false;
-let offlineReady=false,timer,lastDay=today(),lastMinute='',formAction;
+let offlineReady=false,timer,lastDay=today(),lastMinute='',formAction,formPending=false;
 
-const cloudStatus={
-  idle:'Chỉ trên thiết bị',waiting:'Chờ đồng bộ',synced:'Đã đồng bộ',syncing:'Đang đồng bộ',
-  offline:'Ngoại tuyến · chờ đồng bộ',conflict:'Cần chọn bản dữ liệu',
-  reauth:'Cần đăng nhập lại',error:'Đồng bộ gặp lỗi'
-};
 function status() {
-  const sync=cloud?.view();
-  if(sync?.session) { connection.textContent=cloudStatus[sync.status];return; }
   connection.textContent=offlineReady ? (navigator.onLine?'Sẵn sàng ngoại tuyến':'Đang ngoại tuyến') : 'Đang chuẩn bị ngoại tuyến';
+  accountLabel.textContent=session?.username??'Tài khoản';
 }
 function notify(message) {
   toast.textContent=message;
@@ -228,12 +221,12 @@ function calendarView() {
   const done=todo.filter(r=>r.entry.type==='task'&&r.status==='done').length, total=todo.filter(r=>r.entry.type==='task').length;
   const late=M.taskRows(state,'1900-01-01',today()).filter(r=>r.entry.type==='task' && r.status!=='done' && (r.due<today() || r.due===today() && r.entry.dueTime<currentTime()));
   return title('Lịch',primary('+ Công việc','new-task','task')+btn('+ Sự kiện','new-task','event'))+
-    section('Thời gian biểu','<div class="toolbar">'+[['day','Ngày'],['week','Tuần'],['month','Tháng']].map(([key,label])=>btn(label,'cal-mode',key,'','aria-pressed="'+(key===calMode)+'"')).join('')+'</div>'+
+    '<div class="calendar-layout">'+section('Thời gian biểu','<div class="toolbar">'+[['day','Ngày'],['week','Tuần'],['month','Tháng']].map(([key,label])=>btn(label,'cal-mode',key,'','aria-pressed="'+(key===calMode)+'"')).join('')+'</div>'+
     '<div class="row calendar-controls">'+actions(btn('Trước','cal-step','-1'),btn('Hôm nay','cal-date',today()),btn('Sau','cal-step','1'))+small(human(start)+(end!==start?' – '+human(end):''))+'</div>'+cal,
-    '')+section(calMode==='week'?'Công việc và sự kiện trong tuần':'Công việc và sự kiện · '+human(calDate),
+    '')+'<div class="calendar-agenda">'+section(calMode==='week'?'Công việc và sự kiện trong tuần':'Công việc và sự kiện · '+human(calDate),
     (total?small(done+'/'+total+' công việc hoàn thành')+progress(done,total,'Công việc hoàn thành'):'')+showList(todo.map(taskRow),'Không có công việc hay sự kiện trong kỳ này.'))+
     section('Lịch tài chính',showList(finance.map(financeRow),'Chưa có thanh toán dự kiến trong kỳ này.'))+
-    section('Công việc quá hạn',showList(late.map(taskRow),'Không có công việc quá hạn.'));
+    section('Công việc quá hạn',showList(late.map(taskRow),'Không có công việc quá hạn.'))+'</div></div>';
 }
 function render(focus=false) {
   if(!state) return;
@@ -267,7 +260,7 @@ const need=(condition,message)=>{if(!condition) throw new Error(message);};
 function openForm(heading,html,callback=null,submit='Lưu') {
   formAction=callback;
   formRevision=state?.revision;
-  formOwner=cloud?.view().session?.uid;
+  formOwner=session?.username;
   dialog.innerHTML='<div class="section-head"><h2 id="dialog-heading">'+esc(heading)+'</h2>'+btn('Đóng','close')+'</div>'+
     '<div class="dialog-body">'+(callback?'<form id="edit-form">'+html+'<div class="dialog-footer"><p class="error" role="alert"></p><button type="submit" class="primary">'+esc(submit)+'</button></div></form>':html)+'</div>';
   if(!dialog.open) dialog.showModal();
@@ -290,8 +283,7 @@ function snapshot(old,t) {
   return M.active(state.jars).some(j=>j.rate>0) ? M.rates(state) : [];
 }
 async function commit(next,transaction) {
-  const session=cloud?.view().session;
-  if(dialog.open && (formRevision!==state.revision || formOwner!==session?.uid)) {
+  if(dialog.open && (formRevision!==state.revision || formOwner!==session?.username)) {
     throw new Error('Sổ đã thay đổi. Hãy mở lại biểu mẫu để thao tác trên dữ liệu mới nhất.');
   }
   M.validate(next);
@@ -300,17 +292,20 @@ async function commit(next,transaction) {
     if(notices.length && !window.confirm(notices.join('\n')+'\n\nBạn vẫn muốn lưu?')) return false;
   }
   try {
-    if(session) state=await cloud.save(next,state.revision);
-    else state=guest=await save(db,next,state.revision);
+    if(session) { session=await accounts.save(session,next); state=session.book; }
+    else state=await save(db,next,state.revision);
   }
   catch(error) {
-    if(error.code==='revision' && !session) { state=guest=await load(db); render(); }
+    if(error.code==='revision') {
+      if(session) { session=await accounts.refresh(session);state=session.book; }
+      else state=await load(db);
+      render();
+    }
     throw error;
   }
   if(dialog.open) dialog.close();
   render();
-  notify(session?'Đã lưu trên thiết bị. FinLife sẽ đồng bộ khi có mạng.':'Đã lưu trên thiết bị.');
-  if(session) syncCloud();
+  notify('Đã lưu trên thiết bị.');
   return true;
 }
 function txBase(data,old,type) {
@@ -587,8 +582,8 @@ function taskDetail(key) {
   });
 }
 function settings() {
-  openForm('Cài đặt','<div class="stack">'+small('FinLife v1.1.1 · VNĐ')+
-    btn('Tài khoản và đồng bộ','cloud-account')+
+  openForm('Cài đặt','<div class="stack">'+small('FinLife v1.2 · VNĐ')+
+    btn('Tài khoản FinLife','local-account')+
     '<p>Sao lưu toàn bộ sổ thành tệp JSON để lưu trong Tệp hoặc chuyển sang thiết bị khác.</p>'+
     actions(primary('Sao lưu JSON','export'),btn('Nhập bản sao lưu','import'),btn('Yêu cầu lưu giữ dữ liệu','persist'))+
     btn('Mục tiêu và ngày làm việc','income-goals')+
@@ -646,21 +641,14 @@ async function action(action,key,button) {
   }
   if(action==='clear-filter') { filter={query:'',type:'',account:'',category:'',from:'',to:''}; render(); return; }
   if(action==='settings') return settings();
-  if(action==='cloud-account') return accountPanel();
-  if(action==='cloud-login'||action==='cloud-register') return authForm(action==='cloud-register');
-  if(action==='cloud-now') { await syncCloud('',true);return accountPanel(); }
-  if(action==='cloud-copy') return copyLocalBook();
-  if(action==='cloud-guest-export') return exportBackup(await load(db));
-  if(action==='cloud-choice') {
-    if(!window.confirm(key==='remote'?'Dùng bản đám mây và thay đổi sổ tài khoản trên thiết bị này?':'Đưa sổ trên thiết bị này lên thay bản đám mây?')) return;
-    await syncCloud(key,true);
-    return accountPanel();
-  }
-  if(action==='cloud-logout') {
-    if(cloud.view().profile?.dirty && !window.confirm('Có thay đổi chưa đồng bộ. Sổ tài khoản được giữ trên thiết bị này và sẽ hiện lại khi bạn đăng nhập cùng tài khoản. Đăng xuất?')) return;
-    guest=await load(db);
-    await cloud.signOut();
-    return accountPanel();
+  if(action==='local-account') return accountPanel();
+  if(action==='local-login'||action==='local-register') return authForm(action==='local-register');
+  if(action==='local-logout') {
+    const guest=await load(db);
+    switchBook(null,guest);
+    dialog.close();
+    notify('Đã đăng xuất.');
+    return;
   }
   if(action==='export') return exportBackup();
   if(action==='import') return importBackup();
@@ -713,7 +701,7 @@ async function action(action,key,button) {
 }
 document.addEventListener('click',event=>{
   const button=event.target.closest('button[data-action]');
-  if(!button || !state) return;
+  if(!button || !state || formPending) return;
   action(button.dataset.action,button.dataset.id,button).catch(error=>notify(error.message));
 });
 function toggleFields(container,enabled) {
@@ -743,10 +731,11 @@ document.addEventListener('submit',async event=>{
   if(form.id==='edit-form' && formAction) {
     const button=form.querySelector('[type=submit]'), label=form.querySelector('.error');
     button.disabled=true;
+    formPending=true;
     label.textContent='';
     try { await formAction(data); }
     catch(error) { label.textContent=error instanceof SyntaxError?'Tệp JSON không đọc được.':error.message; }
-    finally { button.disabled=false; }
+    finally { button.disabled=false;formPending=false; }
     return;
   }
   if(form.dataset.local==='jar-month') jarMonth=value(data,'month');
@@ -775,31 +764,16 @@ function refreshTime() {
   } else if(minute!==lastMinute && (tab==='home'||tab==='calendar') && !main.contains(document.activeElement)) render();
   lastMinute=minute;
 }
-window.addEventListener('online',()=>{status();syncCloud();});
+window.addEventListener('online',status);
 window.addEventListener('offline',status);
-document.addEventListener('visibilitychange',()=>{
-  refreshTime();
-  if(!document.hidden) syncCloud();
-});
+document.addEventListener('visibilitychange',refreshTime);
 setInterval(refreshTime,15000);
-setInterval(()=>{ if(!document.hidden && !dialog.open) syncCloud(); },60000);
+dialog.addEventListener('cancel',event=>{ if(formPending) event.preventDefault(); });
 dialog.addEventListener('close',()=>render());
 async function boot() {
   db=await openStorage();
-  state=guest=await load(db);
-  if(configured(cloudConfig)) {
-    let owner;
-    cloud=cloudSession(cloudConfig,db,sync=>{
-      const next=sync.profile?.data??guest;
-      const changed=next.revision!==state.revision || sync.session?.uid!==owner;
-      owner=sync.session?.uid;
-      state=next;
-      status();
-      if(changed&&!dialog.open) render();
-    });
-    await cloud.readSession();
-    syncCloud();
-  }
+  accounts=localAccounts(localRecords(db));
+  state=await load(db);
   render();
   if(!('serviceWorker' in navigator)) { connection.textContent='Cần HTTPS để mở ngoại tuyến';return; }
   try {
@@ -814,58 +788,43 @@ boot().catch(error=>{
   connection.textContent='Lỗi lưu trữ';
 });
 
-async function syncCloud(resolution='',interactive=false) {
-  if(!cloud?.view().session || (dialog.open && !interactive)) return;
-  try { await cloud.sync(resolution); }
-  catch(error) { if(interactive) notify(error.message); }
+function switchBook(identity,book) {
+  session=identity;
+  state=book;
+  tab='home';
+  moneyTab='ledger';
+  filter={query:'',type:'',account:'',category:'',from:'',to:''};
+  archived=false;
+  status();
+  render(true);
 }
+
 function accountPanel() {
-  if(!cloud) {
-    return openForm('Tài khoản và đồng bộ','<div class="stack">'+
-      '<p>Dùng tên đăng nhập tự đặt và mật khẩu để mở cùng một sổ FinLife trên nhiều thiết bị.</p>'+
-      '<p class="muted">Dịch vụ đồng bộ chưa được kết nối. Sổ hiện tại được lưu trên thiết bị này.</p></div>');
-  }
-  const {session,profile,status}=cloud.view();
-  if(!session) {
-    return openForm('Tài khoản và đồng bộ','<div class="stack">'+
-      '<p>Dùng cùng một tài khoản FinLife để mở sổ trên iPhone và máy tính.</p>'+
-      actions(primary('Đăng nhập','cloud-login'),btn('Đăng ký','cloud-register'))+
-      small('Sổ đang dùng trên thiết bị vẫn được giữ riêng. Sau khi đăng nhập, bạn có thể chọn sao chép hoặc nhập bản JSON.')+'</div>');
-  }
-  const readyForCopy=guest?.revision>0&&!profile.head&&!profile.dirty&&profile.data.revision===0&&status==='synced';
-  const choices=status==='conflict'?'<div class="warning stack"><p>Thiết bị này và đám mây có hai bản khác nhau. Sao lưu bản hiện tại rồi chọn bản bạn muốn giữ.</p>'+
-    actions(btn('Sao lưu bản này','export'),btn('Dùng bản đám mây','cloud-choice','remote'),btn('Đưa bản này lên','cloud-choice','local'))+'</div>':'';
-  openForm('Tài khoản và đồng bộ','<div class="stack">'+
-    '<div class="status-bar"><strong class="account-meta">'+esc(session.username)+'</strong><span class="local-chip">'+esc(cloudStatus[status])+'</span></div>'+
-    choices+actions(btn('Đồng bộ ngay','cloud-now'),status==='reauth'?primary('Đăng nhập lại','cloud-login'):'')+
-    (readyForCopy?primary('Sao chép sổ trên thiết bị','cloud-copy'):guest?.revision>0?btn('Sao lưu sổ trước đăng nhập','cloud-guest-export'):'')+
-    btn('Đăng xuất','cloud-logout')+'</div>');
+  const body=session?
+    '<div class="account-summary"><strong class="account-meta">'+esc(session.username)+'</strong>'+small('Sổ tài khoản trên thiết bị này')+'</div>'+
+    actions(btn('Sao lưu sổ tài khoản','export'),btn('Đăng xuất','local-logout')):
+    '<p>Dùng tên tự đặt và mật khẩu để mở sổ cá nhân trên thiết bị này.</p>'+
+    '<div class="auth-actions">'+primary('Đăng nhập','local-login')+btn('Đăng ký','local-register')+'</div>';
+  openForm('Tài khoản FinLife','<div class="stack">'+body+'</div>');
 }
 function authForm(create) {
-  const username=cloud.view().session?.username??'';
   const heading=create?'Đăng ký FinLife':'Đăng nhập FinLife';
-  const passwordOptions={type:'password',extra:'autocomplete="'+(create?'new-password':'current-password')+'" '+(create?'minlength="8"':'')};
+  const passwordOptions={type:'password',extra:'autocomplete="'+(create?'new-password':'current-password')+'" maxlength="128" '+(create?'minlength="8"':'')};
   openForm(heading,
-    (create?small('Sổ trong tài khoản được lưu trên thiết bị và trên Firebase. Hãy lưu mật khẩu vì tài khoản này không có email để khôi phục.'):'')+
-    input('username','Tên đăng nhập',username,{placeholder:'Ví dụ minh123',extra:'pattern="'+usernamePattern+'" autocomplete="username" autocapitalize="none" spellcheck="false"'})+
-    (create?small('Dùng 3–24 ký tự gồm chữ không dấu, số hoặc dấu gạch dưới. Tên không phân biệt chữ hoa và chữ thường.'):'')+
+    input('username','Tên đăng nhập','',{placeholder:'Ví dụ minh123',extra:'pattern="'+usernamePattern+'" autocomplete="username" autocapitalize="none" spellcheck="false"'})+
     input('password','Mật khẩu','',passwordOptions)+
-    (create?input('confirmPassword','Nhập lại mật khẩu','',passwordOptions):''),
+    (create?input('confirmPassword','Nhập lại mật khẩu','',passwordOptions)+
+      small('Tên gồm 3–24 ký tự chữ không dấu, số hoặc dấu gạch dưới. Mật khẩu cần ít nhất 8 ký tự.')+
+      (state.revision>0?checkbox('copyGuest','Sao chép sổ đang dùng vào tài khoản'):''):'')+
+    btn(create?'Đã có tài khoản? Đăng nhập':'Tạo tài khoản','local-'+(create?'login':'register'),'','plain auth-switch'),
     async data=>{
       const password=String(data.get('password')??'');
       if(create) need(password===data.get('confirmPassword'),'Hai mật khẩu chưa giống nhau.');
-      if(create) need(password.length>=8,'Dùng mật khẩu từ 8 ký tự.');
-      await cloud.authenticate(value(data,'username'),password,create);
-      await syncCloud('',true);
-      accountPanel();
-    },heading);
-}
-async function copyLocalBook() {
-  const book=await load(db);
-  if(!book.revision) { notify('Sổ trên thiết bị đang trống.');return; }
-  if(!window.confirm('Sao chép sổ trên thiết bị vào tài khoản FinLife này và đồng bộ qua Firebase?')) return;
-  const {profile}=cloud.view();
-  await cloud.save(book,profile.data.revision,true);
-  await syncCloud('',true);
-  accountPanel();
+      const username=value(data,'username');
+      const initial=create&&data.has('copyGuest')?await load(db):undefined;
+      const identity=await (create?accounts.register(username,password,initial):accounts.login(username,password));
+      switchBook(identity,identity.book);
+      dialog.close();
+      notify(create?'Đã tạo tài khoản và đăng nhập.':'Đã đăng nhập.');
+    },create?'Đăng ký':'Đăng nhập');
 }
