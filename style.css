@@ -93,3 +93,59 @@ hr{border:0;border-top:1px solid var(--line);margin:0}
 [hidden]{display:none!important}
 .grid>section,.home-grid>section{margin-top:0}
 .home-grid+.grid,.grid+section{margin-top:14px}
+
+/* Keep the sheet, controls and fixed navigation within the device safe area. */
+:root{overflow-wrap:anywhere;-webkit-text-size-adjust:100%}
+#frame{padding-left:max(clamp(16px,4vw,54px),env(safe-area-inset-left));padding-right:max(clamp(16px,4vw,54px),env(safe-area-inset-right))}
+.mast-actions{min-width:0;flex-wrap:nowrap}
+.mast-actions .icon-button{flex:none}
+#connection{max-width:13rem;line-height:1.25;text-align:right}
+.fields{align-items:end}
+.fields input:is([type=date],[type=time],[type=month]),.filters input[type=date]{min-inline-size:0;max-inline-size:100%}
+.filters+#filtered{margin-top:14px}
+.section-head>.toolbar:empty,.title>.toolbar:empty{display:none}
+.actions button,.toolbar button{max-width:100%}
+.chart{min-width:0;overflow:hidden}
+.cost-line{margin-bottom:8px}
+dialog{max-height:calc(100vh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));max-height:calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));padding:0}
+dialog>.section-head{position:sticky;top:0;z-index:1;background:var(--panel);border-bottom:1px solid var(--line);padding:12px 16px;margin:0}
+.dialog-body{padding:16px;min-width:0}
+.dialog-footer{position:sticky;bottom:0;padding:10px 0 0;background:var(--panel);border-top:1px solid var(--line)}
+.dialog-footer button{width:100%}
+body:has(dialog[open]){overflow:hidden}
+.account-meta{overflow-wrap:anywhere}
+.status-bar{display:grid;gap:6px}
+.local-chip{display:inline-flex;align-items:center;gap:6px;color:var(--muted)}
+.local-chip::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#aaa}
+@media(max-width:480px){
+  :root{--radius:16px}
+  main{padding-top:20px}
+  .masthead{padding-top:calc(8px + env(safe-area-inset-top));padding-bottom:8px}
+  .hero{padding:16px;gap:15px;min-height:0}
+  .hero .money.stat{font-size:clamp(1.16rem,4.7vw,1.65rem)}
+  .hero .toolbar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .hero .toolbar button{width:100%}
+  .tabs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(16%,70px),1fr));overflow:visible;margin-bottom:14px;padding:0;gap:5px}
+  .tabs button{white-space:normal;padding:.3rem .18rem;font-size:.81rem;min-width:0;line-height:1.2}
+  .panel{padding:14px}
+  .title{margin-bottom:16px}
+  .title h1{font-size:2.12rem}
+  .title .toolbar{flex:1 1 100%}
+  .title .toolbar button{flex:1 1 0%;min-width:0}
+  .item{align-items:flex-start}
+  .item>div:first-child{flex:1 1 55%}
+  .item>div:last-child{flex:0 1 43%;max-width:48%}
+  .item .right .money{display:block;margin-bottom:5px}
+  .item .toolbar{gap:5px}
+  .item button{padding-inline:.55rem}
+  .calendar{gap:3px}
+  .calendar-controls{display:grid;gap:8px}
+  #nav button{line-height:1.15}
+}
+@media(max-width:360px){
+  .fields{gap:6px}
+  .fields label{font-size:.82rem}
+  .fields input{padding-inline:.34rem}
+  .tabs{grid-template-columns:repeat(auto-fit,minmax(75px,1fr))}
+  #connection{max-width:7rem;font-size:.72rem}
+}

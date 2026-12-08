@@ -1,5 +1,8 @@
 import * as M from './model.js';
 import {openStorage,load,save} from './storage.js';
+import cloudConfig from './cloud-config.js';
+import {configured} from './cloud.js';
+import {cloudSession} from './cloud-session.js';
 
 const main=document.querySelector('#main'), nav=document.querySelector('#nav'), dialog=document.querySelector('#dialog');
 const connection=document.querySelector('#connection'), toast=document.querySelector('#toast');
@@ -28,12 +31,20 @@ const repeatTypes={none:'Một lần',daily:'Theo ngày',weekly:'Theo tuần',mo
 const priorities={low:'Thấp',normal:'Bình thường',high:'Cao'};
 const taskStates={todo:'Chưa làm',doing:'Đang thực hiện',done:'Hoàn thành'};
 const tabs=[['home','Tổng quan','M3 10 12 3l9 7v10H3zM9 20v-6h6v6'],['money','Thu chi','M3 6h18v13H3zM3 10h18m-5 5h2'],['jars','Các hũ','M7 3h10M8 3v4l-3 4v10h14V11l-3-4V3M5 12h14'],['debts','Khoản nợ','M5 3h14v18l-3-2-4 2-4-2-3 2zM8 8h8m-8 4h8'],['calendar','Lịch','M3 5h18v16H3zM8 3v4m8-4v4M3 10h18m-14 4h3m4 0h3m-10 3h3']];
-let db,state,tab='home',moneyTab='ledger',calMode='month',calDate=today(),jarMonth=M.monthKey(today()),debtTab='out';
+let db,state,guest,cloud,formRevision,formOwner;
+let tab='home',moneyTab='ledger',calMode='month',calDate=today(),jarMonth=M.monthKey(today()),debtTab='out';
 let reportMode='month',reportDate=today(),customFrom=M.monthStart(today()),customTo=today(),forecastMode='calendar';
 let filter={query:'',type:'',account:'',category:'',from:'',to:''},archived=false;
 let offlineReady=false,timer,lastDay=today(),lastMinute='',formAction;
 
+const cloudStatus={
+  idle:'Chỉ trên thiết bị',waiting:'Chờ đồng bộ',synced:'Đã đồng bộ',syncing:'Đang đồng bộ',
+  offline:'Ngoại tuyến · chờ đồng bộ',verify:'Chờ xác minh email',conflict:'Cần chọn bản dữ liệu',
+  reauth:'Cần đăng nhập lại',error:'Đồng bộ gặp lỗi'
+};
 function status() {
+  const sync=cloud?.view();
+  if(sync?.session) { connection.textContent=cloudStatus[sync.status];return; }
   connection.textContent=offlineReady ? (navigator.onLine?'Sẵn sàng ngoại tuyến':'Đang ngoại tuyến') : 'Đang chuẩn bị ngoại tuyến';
 }
 function notify(message) {
@@ -218,7 +229,7 @@ function calendarView() {
   const late=M.taskRows(state,'1900-01-01',today()).filter(r=>r.entry.type==='task' && r.status!=='done' && (r.due<today() || r.due===today() && r.entry.dueTime<currentTime()));
   return title('Lịch',primary('+ Công việc','new-task','task')+btn('+ Sự kiện','new-task','event'))+
     section('Thời gian biểu','<div class="toolbar">'+[['day','Ngày'],['week','Tuần'],['month','Tháng']].map(([key,label])=>btn(label,'cal-mode',key,'','aria-pressed="'+(key===calMode)+'"')).join('')+'</div>'+
-    '<div class="row">'+actions(btn('Trước','cal-step','-1'),btn('Hôm nay','cal-date',today()),btn('Sau','cal-step','1'))+small(human(start)+(end!==start?' – '+human(end):''))+'</div>'+cal,
+    '<div class="row calendar-controls">'+actions(btn('Trước','cal-step','-1'),btn('Hôm nay','cal-date',today()),btn('Sau','cal-step','1'))+small(human(start)+(end!==start?' – '+human(end):''))+'</div>'+cal,
     '')+section(calMode==='week'?'Công việc và sự kiện trong tuần':'Công việc và sự kiện · '+human(calDate),
     (total?small(done+'/'+total+' công việc hoàn thành')+progress(done,total,'Công việc hoàn thành'):'')+showList(todo.map(taskRow),'Không có công việc hay sự kiện trong kỳ này.'))+
     section('Lịch tài chính',showList(finance.map(financeRow),'Chưa có thanh toán dự kiến trong kỳ này.'))+
@@ -255,10 +266,15 @@ const numeric=(data,key)=>Number(value(data,key));
 const need=(condition,message)=>{if(!condition) throw new Error(message);};
 function openForm(heading,html,callback=null,submit='Lưu') {
   formAction=callback;
+  formRevision=state?.revision;
+  formOwner=cloud?.view().session?.uid;
   dialog.innerHTML='<div class="section-head"><h2 id="dialog-heading">'+esc(heading)+'</h2>'+btn('Đóng','close')+'</div>'+
-    (callback?'<form id="edit-form">'+html+'<p class="error" role="alert"></p><button type="submit" class="primary">'+esc(submit)+'</button></form>':html);
+    '<div class="dialog-body">'+(callback?'<form id="edit-form">'+html+'<div class="dialog-footer"><p class="error" role="alert"></p><button type="submit" class="primary">'+esc(submit)+'</button></div></form>':html)+'</div>';
   if(!dialog.open) dialog.showModal();
   dialog.scrollTop=0;
+  for(const group of dialog.querySelectorAll('[data-cost-mode],[data-debt-schedule],[data-repeat-fields]')) {
+    for(const field of group.querySelectorAll('input,select,textarea,button')) field.disabled=group.hidden || !!field.closest('[hidden]');
+  }
 }
 function replace(rows,item) {
   const index=rows.findIndex(r=>r.id===item.id);
@@ -274,19 +290,28 @@ function snapshot(old,t) {
   return M.active(state.jars).some(j=>j.rate>0) ? M.rates(state) : [];
 }
 async function commit(next,transaction) {
+  const session=cloud?.view().session;
+  if(dialog.open && (formRevision!==state.revision || formOwner!==session?.uid)) {
+    throw new Error('Sổ đã thay đổi. Hãy mở lại biểu mẫu để thao tác trên dữ liệu mới nhất.');
+  }
+  if(session && !session.verified) throw new Error('Xác minh email trước khi ghi vào sổ tài khoản, hoặc đăng xuất để dùng sổ trên thiết bị.');
   M.validate(next);
   if(transaction) {
     const notices=M.warnings(state,next,transaction);
     if(notices.length && !window.confirm(notices.join('\n')+'\n\nBạn vẫn muốn lưu?')) return false;
   }
-  try { state=await save(db,next,state.revision); }
+  try {
+    if(session) state=await cloud.save(next,state.revision);
+    else state=guest=await save(db,next,state.revision);
+  }
   catch(error) {
-    if(error.code==='revision') { state=await load(db); render(); }
+    if(error.code==='revision' && !session) { state=guest=await load(db); render(); }
     throw error;
   }
   if(dialog.open) dialog.close();
   render();
-  notify('Đã lưu trên thiết bị.');
+  notify(session?'Đã lưu trên thiết bị. FinLife sẽ đồng bộ khi có mạng.':'Đã lưu trên thiết bị.');
+  if(session) syncCloud();
   return true;
 }
 function txBase(data,old,type) {
@@ -294,9 +319,16 @@ function txBase(data,old,type) {
 }
 const timeField=(key,label,value='00:00')=>input(key,label,value,{type:'time'});
 const when=t=>fields(dateField('date','Ngày',t?.date??today()),timeField('time','Giờ',t?.time??currentTime()));
-const recurrence=(r={},label='Ngày bắt đầu',defaultRepeat='monthly')=>dateField('first',label,r.first||today())+
-  fields(select('repeat','Chu kỳ',Object.entries(repeatTypes),r.repeat??defaultRepeat),number('every','Mỗi số đơn vị / ngày tùy chỉnh',r.every||1,1,365))+dateField('until','Kết thúc lặp',r.until||'',false);
-const getRecurrence=d=>({first:value(d,'first'),repeat:value(d,'repeat'),every:numeric(d,'every'),until:value(d,'until')});
+const recurrence=(r={},label='Ngày bắt đầu',defaultRepeat='monthly')=>{
+  const repeat=r.repeat??defaultRepeat;
+  return dateField('first',label,r.first||today())+
+    select('repeat','Chu kỳ',Object.entries(repeatTypes),repeat)+
+    '<div class="stack" data-repeat-fields '+(repeat==='none'?'hidden':'')+'>'+
+    fields(number('every','Khoảng lặp',r.every||1,1,365),dateField('until','Kết thúc lặp',r.until||'',false))+
+    '<small data-repeat-hint>'+repeatHint(repeat)+'</small></div>';
+};
+const repeatHint=repeat=>({daily:'Số ngày giữa hai lần.',weekly:'Số tuần giữa hai lần.',monthly:'Số tháng giữa hai lần.',custom:'Số ngày tùy chỉnh giữa hai lần.'}[repeat]??'');
+const getRecurrence=d=>({first:value(d,'first'),repeat:value(d,'repeat'),every:numeric(d,'every')||1,until:value(d,'until')});
 
 const costLine=(row={},removable=true)=>'<div class="fields cost-line">'+input('costName','Tên chi phí',row.name??'',{required:false})+
   input('costValue','Số tiền (₫)',row.amount??'',{type:'number',min:1,max:1e12,required:false})+
@@ -438,7 +470,7 @@ function debtForm(old) {
     const debt=entry(old,{name:value(d,'name'),direction,party:value(d,'party'),kind:value(d,'kind'),
       account:value(d,'account'),jar:value(d,'jar'),note:value(d,'note'),...getRecurrence(d)});
     debt.amount=scheduled?numeric(d,'amount'):0;
-    if(!scheduled) debt.first='';
+    if(!scheduled) Object.assign(debt,{first:'',repeat:'none',every:1,until:''});
     if(scheduled) need(debt.first>=date,'Kỳ đầu tiên phải từ ngày phát sinh khoản nợ.');
     const t=entry(opening,{type:'debtOpen',date,time:'00:00',note:'',debt:debt.id,direction,amount:numeric(d,'principal'),
       account:value(d,'openingAccount'),jar:direction==='in'?value(d,'openingJar'):''});
@@ -556,14 +588,15 @@ function taskDetail(key) {
   });
 }
 function settings() {
-  openForm('Cài đặt','<div class="stack">'+small('FinLife v1.0 · VNĐ · Dữ liệu trên thiết bị')+
+  openForm('Cài đặt','<div class="stack">'+small('FinLife v1.1 · VNĐ')+
+    btn('Tài khoản và đồng bộ','cloud-account')+
     '<p>Sao lưu toàn bộ sổ thành tệp JSON để lưu trong Tệp hoặc chuyển sang thiết bị khác.</p>'+
     actions(primary('Sao lưu JSON','export'),btn('Nhập bản sao lưu','import'),btn('Yêu cầu lưu giữ dữ liệu','persist'))+
     btn('Mục tiêu và ngày làm việc','income-goals')+
     '<p class="muted">Nhắc nợ và công việc hiển thị trong FinLife khi bạn mở ứng dụng.</p></div>');
 }
-function exportBackup() {
-  const file=new Blob([M.backup(state)],{type:'application/json'});
+function exportBackup(book=state) {
+  const file=new Blob([M.backup(book)],{type:'application/json'});
   const url=URL.createObjectURL(file);
   const a=document.createElement('a');
   a.href=url;
@@ -614,6 +647,29 @@ async function action(action,key,button) {
   }
   if(action==='clear-filter') { filter={query:'',type:'',account:'',category:'',from:'',to:''}; render(); return; }
   if(action==='settings') return settings();
+  if(action==='cloud-account') return accountPanel();
+  if(action==='cloud-login'||action==='cloud-register') return authForm(action==='cloud-register');
+  if(action==='cloud-reset') return resetForm();
+  if(action==='cloud-resend') { await cloud.resend();notify('Đã gửi lại email xác minh.');return; }
+  if(action==='cloud-verify') {
+    if(!await cloud.verify()) { notify('Email chưa được xác minh.');return; }
+    await syncCloud('',true);
+    return accountPanel();
+  }
+  if(action==='cloud-now') { await syncCloud('',true);return accountPanel(); }
+  if(action==='cloud-copy') return copyLocalBook();
+  if(action==='cloud-guest-export') return exportBackup(await load(db));
+  if(action==='cloud-choice') {
+    if(!window.confirm(key==='remote'?'Dùng bản đám mây và thay đổi sổ tài khoản trên thiết bị này?':'Đưa sổ trên thiết bị này lên thay bản đám mây?')) return;
+    await syncCloud(key,true);
+    return accountPanel();
+  }
+  if(action==='cloud-logout') {
+    if(cloud.view().profile?.dirty && !window.confirm('Có thay đổi chưa đồng bộ. Sổ tài khoản được giữ trên thiết bị này và sẽ hiện lại khi bạn đăng nhập cùng tài khoản. Đăng xuất?')) return;
+    guest=await load(db);
+    await cloud.signOut();
+    return accountPanel();
+  }
   if(action==='export') return exportBackup();
   if(action==='import') return importBackup();
   if(action==='persist') {
@@ -670,12 +726,17 @@ document.addEventListener('click',event=>{
 });
 function toggleFields(container,enabled) {
   container.hidden=!enabled;
-  for(const field of container.querySelectorAll('input,select,textarea,button')) field.disabled=!enabled;
+  for(const field of container.querySelectorAll('input,select,textarea,button')) field.disabled=!!field.closest('[hidden]');
 }
 document.addEventListener('change',event=>{
   const field=event.target;
   if(field.name==='mode') {
     for(const group of dialog.querySelectorAll('[data-cost-mode]')) toggleFields(group,group.dataset.costMode===field.value);
+  }
+  if(field.name==='repeat') {
+    const group=field.closest('form').querySelector('[data-repeat-fields]');
+    toggleFields(group,field.value!=='none');
+    group.querySelector('[data-repeat-hint]').textContent=repeatHint(field.value);
   }
   if(field.name==='scheduled') toggleFields(dialog.querySelector('[data-debt-schedule]'),field.checked);
   if(field.name==='reportMode') {
@@ -722,13 +783,31 @@ function refreshTime() {
   } else if(minute!==lastMinute && (tab==='home'||tab==='calendar') && !main.contains(document.activeElement)) render();
   lastMinute=minute;
 }
-window.addEventListener('online',status);
+window.addEventListener('online',()=>{status();syncCloud();});
 window.addEventListener('offline',status);
-document.addEventListener('visibilitychange',refreshTime);
+document.addEventListener('visibilitychange',()=>{
+  refreshTime();
+  if(!document.hidden) syncCloud();
+});
 setInterval(refreshTime,15000);
+setInterval(()=>{ if(!document.hidden && !dialog.open) syncCloud(); },60000);
+dialog.addEventListener('close',()=>render());
 async function boot() {
   db=await openStorage();
-  state=await load(db);
+  state=guest=await load(db);
+  if(configured(cloudConfig)) {
+    let owner;
+    cloud=cloudSession(cloudConfig,db,sync=>{
+      const next=sync.profile?.data??guest;
+      const changed=next.revision!==state.revision || sync.session?.uid!==owner;
+      owner=sync.session?.uid;
+      state=next;
+      status();
+      if(changed&&!dialog.open) render();
+    });
+    await cloud.readSession();
+    syncCloud();
+  }
   render();
   if(!('serviceWorker' in navigator)) { connection.textContent='Cần HTTPS để mở ngoại tuyến';return; }
   try {
@@ -742,3 +821,81 @@ boot().catch(error=>{
   main.innerHTML=title('Không mở được sổ')+empty(error.message);
   connection.textContent='Lỗi lưu trữ';
 });
+
+async function syncCloud(resolution='',interactive=false) {
+  if(!cloud?.view().session?.verified || (dialog.open && !interactive)) return;
+  try { await cloud.sync(resolution); }
+  catch(error) { if(interactive) notify(error.message); }
+}
+function accountPanel() {
+  if(!cloud) {
+    return openForm('Tài khoản và đồng bộ','<div class="stack">'+
+      '<p>Đăng nhập sẽ dùng cùng một sổ FinLife trên nhiều thiết bị.</p>'+
+      '<p class="muted">Dịch vụ đồng bộ chưa được kết nối. Sổ hiện tại được lưu trên thiết bị này.</p></div>');
+  }
+  const {session,profile,status}=cloud.view();
+  if(!session) {
+    return openForm('Tài khoản và đồng bộ','<div class="stack">'+
+      '<p>Dùng cùng một tài khoản FinLife để mở sổ trên iPhone và máy tính.</p>'+
+      actions(primary('Đăng nhập','cloud-login'),btn('Đăng ký','cloud-register'))+
+      btn('Quên mật khẩu','cloud-reset')+
+      small('Sổ đang dùng trên thiết bị vẫn được giữ riêng. Sau khi đăng nhập, bạn có thể chọn sao chép hoặc nhập bản JSON.')+'</div>');
+  }
+  if(!session.verified) {
+    return openForm('Xác minh email','<div class="stack"><p class="account-meta">'+esc(session.email)+'</p>'+
+      '<p>Mở liên kết trong email xác minh, sau đó quay lại FinLife.</p>'+
+      actions(primary('Tôi đã xác minh','cloud-verify'),btn('Gửi lại email','cloud-resend'),btn('Đăng xuất','cloud-logout'))+'</div>');
+  }
+  const readyForCopy=guest?.revision>0&&!profile.head&&!profile.dirty&&profile.data.revision===0&&status==='synced';
+  const choices=status==='conflict'?'<div class="warning stack"><p>Thiết bị này và đám mây có hai bản khác nhau. Sao lưu bản hiện tại rồi chọn bản bạn muốn giữ.</p>'+
+    actions(btn('Sao lưu bản này','export'),btn('Dùng bản đám mây','cloud-choice','remote'),btn('Đưa bản này lên','cloud-choice','local'))+'</div>':'';
+  openForm('Tài khoản và đồng bộ','<div class="stack">'+
+    '<div class="status-bar"><strong class="account-meta">'+esc(session.email)+'</strong><span class="local-chip">'+esc(cloudStatus[status])+'</span></div>'+
+    choices+actions(btn('Đồng bộ ngay','cloud-now'),status==='reauth'?primary('Đăng nhập lại','cloud-login'):'')+
+    (readyForCopy?primary('Sao chép sổ trên thiết bị','cloud-copy'):guest?.revision>0?btn('Sao lưu sổ trước đăng nhập','cloud-guest-export'):'')+
+    btn('Đăng xuất','cloud-logout')+'</div>');
+}
+function authForm(create) {
+  const email=cloud.view().session?.email??'';
+  const heading=create?'Đăng ký FinLife':'Đăng nhập FinLife';
+  const passwordOptions={type:'password',extra:'autocomplete="'+(create?'new-password':'current-password')+'" '+(create?'minlength="8"':'')};
+  openForm(heading,
+    (create?small('Sổ trong tài khoản được lưu trên thiết bị và trên Firebase để dùng trên nhiều máy.'):'')+
+    input('email','Email',email,{type:'email',extra:'autocomplete="username" autocapitalize="none"'})+
+    input('password','Mật khẩu','',passwordOptions)+
+    (create?input('confirmPassword','Nhập lại mật khẩu','',passwordOptions):btn('Quên mật khẩu','cloud-reset')),
+    async data=>{
+      const password=String(data.get('password')??'');
+      if(create) need(password===data.get('confirmPassword'),'Hai mật khẩu chưa giống nhau.');
+      if(create) need(password.length>=8,'Dùng mật khẩu từ 8 ký tự.');
+      try { await cloud.authenticate(value(data,'email'),password,create); }
+      catch(error) {
+        if(create&&cloud.view().session?.email===value(data,'email')&&!cloud.view().session.verified) {
+          notify(error.message);
+          accountPanel();
+          return;
+        }
+        throw error;
+      }
+      await syncCloud('',true);
+      accountPanel();
+    },heading);
+}
+function resetForm() {
+  openForm('Đặt lại mật khẩu',
+    input('email','Email tài khoản',cloud.view().session?.email??'',{type:'email',extra:'autocomplete="username"'}),
+    async data=>{
+      await cloud.reset(value(data,'email'));
+      notify('Nếu email đã đăng ký, hãy kiểm tra hộp thư để đặt lại mật khẩu.');
+      accountPanel();
+    },'Gửi email đặt lại');
+}
+async function copyLocalBook() {
+  const book=await load(db);
+  if(!book.revision) { notify('Sổ trên thiết bị đang trống.');return; }
+  if(!window.confirm('Sao chép sổ trên thiết bị vào tài khoản FinLife này và đồng bộ qua Firebase?')) return;
+  const {profile}=cloud.view();
+  await cloud.save(book,profile.data.revision,true);
+  await syncCloud('',true);
+  accountPanel();
+}

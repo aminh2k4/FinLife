@@ -39,3 +39,38 @@ export function save(db, state, expectedRevision) {
     transaction.oncomplete=()=>resolve(next);
   });
 }
+
+function profileKey(project,uid) {
+  return 'cloud:'+project+':'+uid;
+}
+export function readProfile(db,project,uid) {
+  return new Promise((resolve,reject)=>{
+    const request=db.transaction(storeName).objectStore(storeName).get(profileKey(project,uid));
+    request.onsuccess=()=>{
+      try {
+        const result=request.result;
+        if(result) validate(result.data);
+        resolve(result);
+      } catch(error) { reject(error); }
+    };
+    request.onerror=()=>reject(request.error);
+  });
+}
+export function writeProfile(db,project,uid,profile) {
+  validate(profile.data);
+  const next={...profile,stamp:profile.stamp+1};
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(storeName,'readwrite');
+    const store=tx.objectStore(storeName);
+    const key=profileKey(project,uid), request=store.get(key);
+    let conflict=false;
+    request.onsuccess=()=>{
+      if((request.result?.stamp??0)!==profile.stamp) {
+        conflict=true;
+        tx.abort();
+      } else store.put(next,key);
+    };
+    tx.onabort=()=>reject(conflict ? Object.assign(new Error('Sổ vừa thay đổi ở cửa sổ khác.'),{code:'revision'}) : tx.error??new Error('Không thể lưu sổ.'));
+    tx.oncomplete=()=>resolve(next);
+  });
+}
