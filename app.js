@@ -49,7 +49,7 @@ const txContext=t=>t.type==='jarMove' ? [nameOf('jars',t.jar,'Chưa phân bổ')
   [nameOf('accounts',t.account,''),t.toAccount&&'→ '+nameOf('accounts',t.toAccount),
     t.debt&&nameOf('debts',t.debt),t.category&&nameOf('categories',t.category),t.jar&&nameOf('jars',t.jar)].filter(Boolean).join(' · ');
 const txValue=t=>t.type==='income' ? M.net(t) : t.type==='expense' ? -t.amount :
-  t.type==='payment' ? (t.direction==='out'?-M.moneyForPayment(t):t.amount+t.interest-t.fee) :
+  t.type==='payment' ? M.paymentCash(t) :
   t.type==='debtOpen' && t.account && t.direction==='in' ? -t.amount : t.amount;
 function txRow(t) {
   return row('<strong>'+esc(types[t.type])+(t.note?' · '+esc(t.note):'')+'</strong><br>'+small(human(t.date)+' '+t.time+(txContext(t)?' · '+txContext(t):'')),
@@ -114,7 +114,7 @@ function reportPeriod() {
 }
 function reportView() {
   const [from,to]=reportPeriod(), r=M.report(state,from,to);
-  const metrics=[['Doanh thu',r.gross],['Chi phí công việc',r.work],['Thu nhập ròng',r.income],['Chi tiêu sinh hoạt',r.living],['Lãi vay và phí',r.interest],['Gốc đã trả',r.principalPaid],['Gốc đã thu',r.principalReceived],['Dòng tiền vào',r.cashIn],['Dòng tiền ra',r.cashOut],['Tài sản ròng cuối kỳ',M.overview(state,to).wealth]];
+  const metrics=[['Doanh thu',r.gross],['Chi phí công việc',r.work],['Thu nhập ròng',r.income],['Chi tiêu sinh hoạt',r.living],['Lãi vay và phí',r.interest],...(r.debtDifference?[['Chênh lệch trả nợ',r.debtDifference]]:[]),['Gốc đã trả',r.principalPaid],['Gốc đã thu',r.principalReceived],['Dòng tiền vào',r.cashIn],['Dòng tiền ra',r.cashOut],['Tài sản ròng cuối kỳ',M.overview(state,to).wealth]];
   const points=[];
   const perDay=M.daysBetween(from,to)<=45;
   for(let d=perDay?from:M.monthStart(from);d<=to;d=perDay?M.addDays(d,1):M.addMonths(d,1)) {
@@ -132,7 +132,7 @@ function reportView() {
     '<button>Lọc</button></form>'+small(human(from)+' – '+human(to)))+
     section('Chỉ số', '<div class="cards">'+metrics.map(([k,v])=>'<div><small>'+k+'</small>'+amount(v)+'</div>').join('')+'</div>')+
     section('Thu nhập và chi tiêu',small('Trắng · Thu nhập ròng   /   Xám · Chi tiêu')+chart(points,'Biểu đồ thu nhập và chi tiêu',['Thu nhập','Chi tiêu']))+
-    section('Cơ cấu chi phí',showList(Object.entries(r.categories).sort((a,b)=>b[1]-a[1]).map(([key,value])=>row(esc(key==='interest'?'Lãi vay và phí':nameOf('categories',key,'Chưa phân loại')),fmt(value))), 'Chưa có chi phí.'))+
+    section('Cơ cấu chi phí',showList(Object.entries(r.categories).sort((a,b)=>b[1]-a[1]).map(([key,value])=>row(esc(key==='interest'?'Lãi vay và phí':key==='debtDifference'?'Chênh lệch trả nợ':nameOf('categories',key,'Chưa phân loại')),fmt(value))), 'Chưa có chi phí.'))+
     section('Biến động tài sản ròng',chart(wealth,'Biểu đồ tài sản ròng sáu tháng',['Tài sản ròng']));
 }
 
@@ -168,14 +168,21 @@ function moneyView() {
   return title('Thu chi')+'<div class="tabs">'+sub.map(([k,label])=>btn(label,'money-tab',k,'','aria-pressed="'+(moneyTab===k)+'"')).join('')+'</div>'+body;
 }
 function jarsView() {
-  const o=M.overview(state), inMonth=M.overview(state,M.monthEnd(jarMonth+'-01'));
+  const day=jarMonth+'-01', end=M.monthEnd(day);
+  const o=M.overview(state), inMonth=M.overview(state,end);
+  const commitments=M.jarCommitments(state,day,end);
   const sum=M.active(state.jars).reduce((a,b)=>a+b.rate,0);
   const cards=state.jars.filter(j=>archived||!j.archived).map(j=>{
     const b=inMonth.budget[j.id]??{received:0,spent:0,transfers:0};
     const budget=b.received+b.transfers;
+    const {debt=0,bill=0}=commitments[j.id]??{};
+    const pending=debt+bill;
+    const projected=(inMonth.jars[j.id]??0)-pending;
     return '<div class="panel stack"><div class="row"><h3>'+esc(j.name)+'</h3>'+badge(j.archived?'Đã lưu trữ':vnd.format(j.rate/100)+'%')+'</div>'+
       '<div>'+small('Số dư thực tế')+amount(o.jars[j.id]??0)+'</div>'+
-      '<div>'+small('Đã chi '+fmt(b.spent)+' · Còn '+fmt(budget-b.spent))+progress(b.spent,budget,'Đã dùng ngân sách')+'</div>'+
+      (pending?'<div class="jar-projection"><div class="row">'+small('Số dư sau dự chi')+(projected<0?badge('Thiếu tiền'):'')+'</div>'+amount(projected)+
+        list([debt?row('Nợ chưa trả',fmt(-debt)):'',bill?row('Chi định kỳ chưa trả',fmt(-bill)):''].filter(Boolean))+'</div>':'')+
+      '<div>'+small('Đã chi '+fmt(b.spent)+' · Ngân sách còn '+fmt(budget-b.spent-pending))+progress(b.spent+pending,budget,'Đã chi và dự chi')+'</div>'+
       small('Phân bổ '+fmt(b.received)+' · Chuyển ròng '+fmt(b.transfers))+
       actions(btn('Lịch sử','jar-history',j.id),btn('Sửa','jar',j.id))+'</div>';
   });
@@ -192,7 +199,9 @@ function jarsView() {
 function debtView() {
   const o=M.overview(state);
   const entries=state.debts.filter(d=>d.direction===debtTab);
-  const picks=M.planned(state,'1900-01-01',M.addMonths(today(),1)).filter(r=>r.group==='debt'&&r.entry.direction===debtTab);
+  const day=today();
+  const picks=M.planned(state,'1900-01-01',M.addMonths(day,1)).filter(r=>r.group==='debt'&&r.entry.direction===debtTab);
+  const monthDue=picks.filter(r=>r.date>=M.monthStart(day)&&r.date<=M.monthEnd(day)).reduce((sum,r)=>sum+r.left,0);
   return title('Khoản nợ',primary('Thêm khoản nợ','debt'))+
     '<div class="tabs">'+btn('Phải trả','debt-tab','out','','aria-pressed="'+(debtTab==='out')+'"')+btn('Phải thu','debt-tab','in','','aria-pressed="'+(debtTab==='in')+'"')+'</div>'+
     section(debtTab==='out'?'Tổng phải trả':'Tổng phải thu',amount(debtTab==='out'?o.payable:o.receivable)+showList(entries.map(d=>{
@@ -203,7 +212,9 @@ function debtView() {
       return row('<strong>'+esc(d.name)+'</strong><br>'+small([d.kind,d.party].filter(Boolean).join(' · '))+'<br>'+badge(pending?'Chưa phát sinh':overdue?'Quá hạn':outstanding?'Đang theo dõi':'Đã tất toán'),
         amount(outstanding,'')+actions(btn('Chi tiết','debt-detail',d.id),outstanding>0?btn('Thanh toán','pay-debt',d.id):''));
     }),'Chưa có khoản nợ.'))+
-    section('Lịch thanh toán',showList(picks.map(financeRow),'Chưa có kỳ thanh toán.'));
+    section('Lịch thanh toán','<div class="row month-due">'+
+      small(debtTab==='out'?'Chưa trả trong tháng':'Chưa thu trong tháng')+amount(monthDue,'')+'</div>'+
+      showList(picks.map(financeRow),'Chưa có kỳ thanh toán.'));
 }
 function calendarView() {
   const start=calMode==='month'?M.monthStart(calDate):calMode==='week'?M.weekStart(calDate):calDate;
@@ -382,7 +393,13 @@ function txDetail(t) {
   const split=e.jars.map(([key,n])=>row(esc(nameOf('jars',key)),fmt(n)));
   const breakdown=t.type==='income'?
     [row('Doanh thu / thực nhận',fmt(t.amount)),...(t.costs??[]).map(c=>row(esc(c.name),fmt(c.amount))),row('Thu nhập ròng',fmt(e.income))]:
-    t.type==='payment'?[row('Tiền gốc',fmt(t.amount)),row('Tiền lãi',fmt(t.interest)),row('Phí',fmt(t.fee)),row('Kỳ liên kết',esc(t.period?human(t.period):'Thanh toán thêm'))]:[];
+    t.type==='payment'?[
+      row('Đã trừ dư gốc',fmt(t.amount)),
+      ...(t.extra?[row('Chênh lệch',fmt(t.extra))]:[]),
+      ...(t.interest?[row('Lãi đã ghi',fmt(t.interest))]:[]),
+      ...(t.fee?[row('Phí đã ghi',fmt(t.fee))]:[]),
+      row('Kỳ liên kết',esc(t.period?human(t.period):'Không gắn kỳ'))
+    ]:[];
   openForm(types[t.type],'<div class="stack">'+amount(txValue(t))+small(human(t.date)+' '+t.time+' · '+txContext(t))+
     (t.note?'<p>'+esc(t.note)+'</p>':'')+list([...breakdown,...split])+
     actions(primary('Sửa','edit-tx',t.id),!['opening','debtOpen'].includes(t.type)?btn('Xóa giao dịch','delete-tx',t.id):'')+'</div>');
@@ -444,34 +461,61 @@ function ruleForm(old) {
     return commit(next);
   });
 }
+const debtLabels={
+  out:{party:'Chủ nợ',openingAccount:'Tài khoản nhận tiền vay',account:'Tài khoản trả nợ mặc định',scheduled:'Lập lịch trả nợ'},
+  in:{party:'Người vay',openingAccount:'Tài khoản dùng để cho vay',account:'Tài khoản nhận tiền trả mặc định',scheduled:'Lập lịch thu nợ'}
+};
+function debtSchedule(old,opening) {
+  const repeat=old?.repeat??'monthly';
+  const legacy=repeat==='monthly'&&old?.every>1;
+  const choices=[...Object.entries(repeatTypes)];
+  if(legacy) choices.push(['legacy-monthly','Mỗi '+old.every+' tháng (lịch cũ)']);
+  return dateField('first','Ngày đến hạn đầu tiên',old?.first||opening?.date||today())+
+    select('debtRepeat','Chu kỳ',choices,legacy?'legacy-monthly':repeat)+
+    '<div data-debt-cycle="count">'+number('every','Khoảng lặp',old?.every??1,1,365)+'</div>'+
+    '<div data-debt-cycle="end">'+dateField('until','Ngày kết thúc lặp',old?.until||'',false)+'</div>'+
+    '<div data-debt-cycle="amount">'+number('amount','Số tiền dự kiến mỗi kỳ (₫)',old?.amount??'',1)+'</div>';
+}
 function debtForm(old) {
   const opening=old&&state.ledger.find(t=>t.type==='debtOpen'&&t.debt===old.id);
-  const schedule=old?.first?old:{...old,first:''};
-  openForm(old?'Sửa khoản nợ':'Thêm khoản nợ',input('name','Tên khoản nợ',old?.name)+
-    fields(old?'<p>'+esc(old.direction==='in'?'Khoản phải thu':'Khoản phải trả')+'</p>':select('direction','Chiều giao dịch',[['out','Phải trả'],['in','Phải thu']],debtTab),
+  const direction=old?.direction??debtTab;
+  const labels=debtLabels[direction];
+  openForm(old?'Sửa khoản nợ':'Thêm khoản nợ','<div class="stack" data-debt-form="'+direction+'">'+
+    input('name','Tên khoản nợ',old?.name)+
+    fields(old?'<p>'+esc(direction==='in'?'Khoản phải thu':'Khoản phải trả')+'</p>':select('direction','Chiều giao dịch',[['out','Phải trả'],['in','Phải thu']],direction),
       input('kind','Loại nợ',old?.kind,{required:false,placeholder:'Ngân hàng, trả góp, cá nhân…'}))+
-    input('party','Tên người hoặc tổ chức',old?.party,{required:false})+
+    input('party',labels.party,old?.party,{required:false})+
     fields(number('principal','Gốc ban đầu (₫)',opening?.amount??'',1),dateField('date','Ngày phát sinh',opening?.date??today()))+
-    accountField('openingAccount','Dòng tiền vay / cho vay lúc phát sinh',opening?.account,false)+jarField('openingJar','Hũ dùng khi cho vay',opening?.jar)+
-    small('Với khoản nợ cũ đã phản ánh trong số dư đầu, chọn Không ghi dòng tiền.')+
-    accountField('account','Tài khoản thanh toán mặc định',old?.account,false)+jarField('jar','Hũ trả nợ mặc định',old?.jar)+
-    checkbox('scheduled','Có lịch thanh toán',!!old?.first)+'<div class="stack" data-debt-schedule '+(old?.first?'':'hidden')+'>'+
-    recurrence(schedule,'Ngày đến hạn đầu tiên')+number('amount','Số tiền dự kiến mỗi kỳ (₫)',old?.amount||0)+'</div>'+
-    area('note','Ghi chú',old?.note),
+    accountField('openingAccount',labels.openingAccount,opening?.account,false)+
+    '<div data-debt-side="in">'+jarField('openingJar','Hũ dùng khi cho vay',opening?.jar)+'</div>'+
+    accountField('account',labels.account,old?.account,false)+
+    '<div data-debt-side="out">'+jarField('jar','Hũ trả nợ mặc định',old?.jar)+'</div>'+
+    checkbox('scheduled',labels.scheduled,!!old?.first)+'<div class="stack" data-debt-schedule>'+
+    debtSchedule(old,opening)+'</div>'+area('note','Ghi chú',old?.note)+'</div>',
   d=>{
     const next=clone();
     const date=value(d,'date'), scheduled=d.has('scheduled'), direction=old?.direction??value(d,'direction');
+    const cycle=value(d,'debtRepeat');
+    const principal=numeric(d,'principal');
     const debt=entry(old,{name:value(d,'name'),direction,party:value(d,'party'),kind:value(d,'kind'),
-      account:value(d,'account'),jar:value(d,'jar'),note:value(d,'note'),...getRecurrence(d)});
-    debt.amount=scheduled?numeric(d,'amount'):0;
-    if(!scheduled) Object.assign(debt,{first:'',repeat:'none',every:1,until:''});
-    if(scheduled) need(debt.first>=date,'Kỳ đầu tiên phải từ ngày phát sinh khoản nợ.');
-    const t=entry(opening,{type:'debtOpen',date,time:'00:00',note:'',debt:debt.id,direction,amount:numeric(d,'principal'),
-      account:value(d,'openingAccount'),jar:direction==='in'?value(d,'openingJar'):''});
+      account:value(d,'account'),jar:value(d,'jar'),note:value(d,'note'),first:'',repeat:'none',every:1,until:'',amount:0,usesPrincipal:false});
+    if(scheduled) {
+      debt.first=value(d,'first');
+      debt.repeat=cycle==='legacy-monthly'?'monthly':cycle;
+      debt.every=cycle==='legacy-monthly'?old.every:numeric(d,'every')||1;
+      debt.until=value(d,'until');
+      debt.usesPrincipal=debt.repeat==='none';
+      debt.amount=debt.usesPrincipal?principal:numeric(d,'amount');
+      need(debt.first>=date,'Kỳ đầu tiên phải từ ngày phát sinh khoản nợ.');
+    }
+    const t=entry(opening,{type:'debtOpen',date,time:'00:00',note:'',debt:debt.id,direction,amount:principal,
+      account:value(d,'openingAccount'),jar:direction==='in'&&value(d,'openingAccount')?value(d,'openingJar'):''});
     replace(next.debts,debt);
     replace(next.ledger,t);
+    M.recalculatePayments(next,debt.id);
     return commit(next,t);
   });
+  updateDebtForm(dialog.querySelector('[data-debt-form]'));
 }
 function debtDetail(d) {
   const o=M.overview(state);
@@ -484,29 +528,44 @@ function debtDetail(d) {
 function paymentForm(key,period='',old=null) {
   const debt=M.byId(state.debts,key);
   if(!debt) return;
-  if(!M.active(state.accounts).length&&!old) {
-    openForm('Thêm tài khoản trước',empty('Thanh toán cần một tài khoản đang hoạt động.')+primary('Thêm tài khoản','account'));
+  const activeAccounts=M.active(state.accounts);
+  if(!activeAccounts.length&&!old) {
+    openForm('Thêm tài khoản trước',empty('Ghi nhận khoản tiền cần một tài khoản đang hoạt động.')+primary('Thêm tài khoản','account'));
     return;
   }
+  const outgoing=debt.direction==='out';
   const opening=state.ledger.find(t=>t.type==='debtOpen'&&t.debt===key);
-  const o=M.overview(state);
-  const outstanding=o.debts[key]??0;
-  const suggested=period?Math.min(outstanding,Math.max(0,debt.amount-M.scheduleAmount(state,'debt',key,period))):'';
-  const periods=debt.first?[...M.occurrences(debt,debt.first,M.addMonths(today(),12))]:[];
-  for(const extra of [period,old?.period]) if(extra&&!periods.includes(extra)) periods.push(extra);
-  openForm(debt.direction==='out'?'Trả nợ · '+debt.name:'Thu hồi nợ · '+debt.name,small('Dư gốc hiện tại '+fmt(outstanding)+' · Phát sinh '+human(opening.date))+
-    when(old??{date:today()<opening.date?opening.date:today(),time:currentTime()})+
-    accountField('account','Tài khoản thanh toán',old?.account??(M.byId(state.accounts,debt.account)?.archived?'':debt.account),true)+
-    (debt.direction==='out'?jarField('jar','Hũ trả nợ',old?.jar??(M.byId(state.jars,debt.jar)?.archived?'':debt.jar)):'')+
-    select('period','Kỳ thanh toán',[['','Thanh toán thêm / không gắn kỳ'],...periods.sort().map(d=>[d,human(d)+' · Đã ghi nhận '+fmt(M.scheduleAmount(state,'debt',key,d))])],old?.period??period)+
-    fields(number('principal','Gốc thực tế (₫)',old?.amount??suggested??0),number('interest','Lãi thực tế (₫)',old?.interest??0))+
-    number('fee','Phí thực tế (₫)',old?.fee??0)+area('note','Ghi chú',old?.note),
+  const day=today(), outstanding=M.overview(state,day).debts[key]??0;
+  const due=M.planned(state,debt.first||day,M.monthEnd(day),day).find(r=>r.group==='debt'&&r.entry.id===key&&!r.done);
+  const chosen=old?.period??(period||due?.date||'');
+  const credited=chosen?M.scheduleAmount(state,'debt',key,chosen):0;
+  const unused=Math.max(0,debt.amount-credited);
+  const suggested=chosen?(debt.usesPrincipal?Math.min(unused,outstanding):unused):'';
+  const periods=debt.first?[...M.occurrences(debt,debt.first,M.addMonths(day,12))]:[];
+  if(chosen&&!periods.includes(chosen)) periods.push(chosen);
+  const defaultAccount=M.byId(state.accounts,debt.account);
+  const account=old?.account??(defaultAccount&&!defaultAccount.archived?defaultAccount.id:activeAccounts.length===1?activeAccounts[0].id:'');
+  const accountInput=accountField('account',outgoing?'Tài khoản trả tiền':'Tài khoản nhận tiền',account);
+  const original=old?M.paymentTotal(old):null;
+  openForm(outgoing?'Trả nợ · '+debt.name:'Thu nợ · '+debt.name,
+    small('Dư gốc hiện tại '+fmt(outstanding))+
+    number('total','Số tiền (₫)',original??(suggested||''),original===0?0:1,Math.max(1e12,original??0))+
+    (account?'':accountInput)+'<details><summary>Chi tiết giao dịch</summary><div class="stack payment-fields">'+
+    (account?accountInput:'')+when(old??{date:day<opening.date?opening.date:day,time:currentTime()})+
+    (outgoing?jarField('jar','Hũ trả nợ',old?.jar??(M.byId(state.jars,debt.jar)?.archived?'':debt.jar)):'')+
+    (periods.length?select('period','Kỳ thanh toán',[['','Không gắn kỳ'],...periods.sort().map(d=>[d,human(d)])],chosen):'')+
+    area('note','Ghi chú',old?.note)+'</div></details>',
   d=>{
     const next=clone(), tx=txBase(d,old,'payment');
-    Object.assign(tx,{debt:key,direction:debt.direction,account:value(d,'account'),jar:value(d,'jar'),period:value(d,'period'),
-      amount:numeric(d,'principal'),interest:numeric(d,'interest'),fee:numeric(d,'fee')});
-    tx.shares=snapshot(old,tx);
+    Object.assign(tx,{debt:key,direction:debt.direction,account:value(d,'account'),jar:value(d,'jar'),period:value(d,'period')});
+    const total=numeric(d,'total');
+    if(!old||total!==original) {
+      need(total>0 && total<=1e12,'Nhập số tiền lớn hơn 0 và không quá 1.000 tỷ đồng.');
+      Object.assign(tx,{amount:total,interest:0,fee:0,extra:0});
+    }
     replace(next.ledger,tx);
+    M.recalculatePayments(next,debt.id);
+    tx.shares=snapshot(old,tx);
     return commit(next,tx);
   });
 }
@@ -582,7 +641,7 @@ function taskDetail(key) {
   });
 }
 function settings() {
-  openForm('Cài đặt','<div class="stack">'+small('FinLife v1.2 · VNĐ')+
+  openForm('Cài đặt','<div class="stack">'+small('FinLife v1.2.1 · VNĐ')+
     btn('Tài khoản FinLife','local-account')+
     '<p>Sao lưu toàn bộ sổ thành tệp JSON để lưu trong Tệp hoặc chuyển sang thiết bị khác.</p>'+
     actions(primary('Sao lưu JSON','export'),btn('Nhập bản sao lưu','import'),btn('Yêu cầu lưu giữ dữ liệu','persist'))+
@@ -621,7 +680,9 @@ const displayHistory=(group,key)=> {
 async function remove(group,key,label) {
   if(!window.confirm('Xóa '+label+'?')) return;
   const next=clone();
+  const removed=M.byId(next[group],key);
   next[group]=next[group].filter(row=>row.id!==key);
+  if(group==='ledger'&&removed?.type==='payment') M.recalculatePayments(next,removed.debt);
   try { await commit(next); } catch(error) { notify(error.message); }
 }
 async function action(action,key,button) {
@@ -708,6 +769,25 @@ function toggleFields(container,enabled) {
   container.hidden=!enabled;
   for(const field of container.querySelectorAll('input,select,textarea,button')) field.disabled=!!field.closest('[hidden]');
 }
+function updateDebtForm(form) {
+  const name=form.querySelector('[name=direction]')?.value??form.dataset.debtForm;
+  const labels=debtLabels[name];
+  for(const [field,label] of Object.entries(labels)) {
+    const input=form.querySelector('[name='+field+']');
+    const wrapper=input.closest('label');
+    (field==='scheduled'?wrapper.lastChild:wrapper.firstChild).textContent=label;
+  }
+  const hasAccount=!!form.querySelector('[name=openingAccount]').value;
+  for(const group of form.querySelectorAll('[data-debt-side]')) {
+    toggleFields(group,group.dataset.debtSide===name && (name!=='in'||hasAccount));
+  }
+  const plan=form.querySelector('[data-debt-schedule]');
+  const repeat=form.querySelector('[name=debtRepeat]').value;
+  const monthly=['monthly','legacy-monthly'].includes(repeat);
+  toggleFields(plan,form.querySelector('[name=scheduled]').checked);
+  toggleFields(plan.querySelector('[data-debt-cycle=count]'),!monthly&&repeat!=='none');
+  for(const field of ['end','amount']) toggleFields(plan.querySelector('[data-debt-cycle='+field+']'),repeat!=='none');
+}
 document.addEventListener('change',event=>{
   const field=event.target;
   if(field.name==='mode') {
@@ -715,10 +795,13 @@ document.addEventListener('change',event=>{
   }
   if(field.name==='repeat') {
     const group=field.closest('form').querySelector('[data-repeat-fields]');
-    toggleFields(group,field.value!=='none');
-    group.querySelector('[data-repeat-hint]').textContent=repeatHint(field.value);
+    if(group) {
+      toggleFields(group,field.value!=='none');
+      group.querySelector('[data-repeat-hint]').textContent=repeatHint(field.value);
+    }
   }
-  if(field.name==='scheduled') toggleFields(dialog.querySelector('[data-debt-schedule]'),field.checked);
+  const debt=field.closest('[data-debt-form]');
+  if(debt&&['direction','openingAccount','scheduled','debtRepeat'].includes(field.name)) updateDebtForm(debt);
   if(field.name==='reportMode') {
     reportMode=field.value;
     render();

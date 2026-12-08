@@ -26,7 +26,7 @@ export const monthEnd = d => addDays(addMonths(monthStart(d),1),-1);
 export const weekStart = d => addDays(d,-((weekday(d)+6)%7));
 export const active = rows => rows.filter(row => !row.archived);
 export const byId = (rows,key) => rows.find(row => row.id===key);
-export const net = t => t.type==='income' ? t.amount-(t.costs??[]).reduce((sum,row)=>sum+row.amount,0) : t.type==='payment' && t.direction==='in' ? t.interest : 0;
+export const net = t => t.type==='income' ? t.amount-(t.costs??[]).reduce((sum,row)=>sum+row.amount,0) : t.type==='payment' && t.direction==='in' ? t.interest+(t.extra??0) : 0;
 export function rates(s) {
   const rows = active(s.jars);
   if (!rows.length) return [];
@@ -44,11 +44,13 @@ export function split(amount, shares) {
   rows.slice(0,left).forEach(row=>row.amount++);
   return rows.filter(row=>row.amount).map(({id,amount})=>({id,amount}));
 }
-export const moneyForPayment = t => t.amount+t.interest+t.fee;
+export const moneyForPayment = t => t.amount+t.interest+t.fee+(t.extra??0);
+export const paymentTotal = t => t.direction==='out' ? moneyForPayment(t) : t.amount+t.interest+(t.extra??0);
+export const paymentCash = t => t.direction==='out' ? -paymentTotal(t) : paymentTotal(t)-t.fee;
 const allocationBase = t => t.type==='opening' ? t.amount : net(t);
 export function effects(t) {
   const accounts = [], jars = [], debts = [];
-  let gross=0, work=0, income=0, living=0, interest=0, principalPaid=0, principalReceived=0, cashIn=0, cashOut=0;
+  let gross=0, work=0, income=0, living=0, interest=0, debtDifference=0, principalPaid=0, principalReceived=0, cashIn=0, cashOut=0;
   const cash = amount => {
     accounts.push([t.account,amount]);
     cashIn+=Math.max(0,amount);
@@ -73,15 +75,15 @@ export function effects(t) {
     case 'payment': {
       const outgoing = t.direction==='out';
       debts.push([t.debt,-t.amount]);
-      cash(outgoing ? -moneyForPayment(t) : t.amount+t.interest-t.fee);
-      if (outgoing) { principalPaid=t.amount; interest=t.interest; jar(-moneyForPayment(t)); }
-      else { principalReceived=t.amount; income=t.interest; cashIn=t.amount+t.interest; cashOut=t.fee; }
+      cash(paymentCash(t));
+      if (outgoing) { principalPaid=t.amount; interest=t.interest; debtDifference=t.extra??0; jar(-paymentTotal(t)); }
+      else { principalReceived=t.amount; income=net(t); cashIn=paymentTotal(t); cashOut=t.fee; }
       interest+=t.fee;
       break;
     }
   }
   for (const row of split(allocationBase(t),t.shares??[])) jars.push([row.id,row.amount]);
-  return {accounts,jars,debts,gross,work,income,living,interest,principalPaid,principalReceived,cashIn,cashOut};
+  return {accounts,jars,debts,gross,work,income,living,interest,debtDifference,principalPaid,principalReceived,cashIn,cashOut};
 }
 export const ordered = rows => [...rows].sort((a,b)=>(a.date+(a.time||'00:00')).localeCompare(b.date+(b.time||'00:00')) || Number(b.type==='debtOpen')-Number(a.type==='debtOpen'));
 const bump = (map,key,delta) => { map[key]=(map[key]??0)+delta; };
@@ -110,7 +112,7 @@ export function overview(s, date = dateKey()) {
   return {accounts,jars,debts,budget,balance,payable,receivable,assets,allocated,free:balance-allocated,wealth:balance+receivable+assets-payable};
 }
 export function report(s, from, to) {
-  const totals={gross:0,work:0,income:0,living:0,interest:0,principalPaid:0,principalReceived:0,cashIn:0,cashOut:0};
+  const totals={gross:0,work:0,income:0,living:0,interest:0,debtDifference:0,principalPaid:0,principalReceived:0,cashIn:0,cashOut:0};
   const categories=Object.create(null);
   for(const t of s.ledger) {
     if(t.date<from || t.date>to) continue;
@@ -118,8 +120,9 @@ export function report(s, from, to) {
     for(const k of Object.keys(totals)) totals[k]+=e[k];
     if(e.living) bump(categories,t.category||'uncategorized',e.living);
     if(e.interest) bump(categories,'interest',e.interest);
+    if(e.debtDifference) bump(categories,'debtDifference',e.debtDifference);
   }
-  return {...totals,expense:totals.living+totals.interest,categories};
+  return {...totals,expense:totals.living+totals.interest+totals.debtDifference,categories};
 }
 export function forecast(s, day, working=false) {
   const start=monthStart(day), end=monthEnd(day);
@@ -153,7 +156,7 @@ export const occurs = (rule,date) => !occurrences(rule,date,date).next().done;
 export function scheduleAmount(s,group,key,date) {
   return s.ledger.reduce((total,t)=>{
     if(t.period!==date) return total;
-    if(group==='debt' && t.debt===key && t.type==='payment') return total+(t.direction==='in' ? t.amount+t.interest : moneyForPayment(t));
+    if(group==='debt' && t.debt===key && t.type==='payment') return total+paymentTotal(t);
     if(group==='bill' && t.rule===key && t.type==='expense') return total+t.amount;
     return total;
   },0);
@@ -163,12 +166,12 @@ export function planned(s,from,to,asOf=dateKey()) {
   const balances=overview(s,asOf).debts;
   const linked=new Map();
   for(const t of s.ledger) {
-    if(!t.period || t.period<from || t.period>to) continue;
+    if(t.date>asOf || !t.period || t.period<from || t.period>to) continue;
     if(t.type!=='payment' && !(t.type==='expense' && t.rule)) continue;
     const key=t.type==='payment'? 'debt|'+t.debt : 'bill|'+t.rule;
     if(!linked.has(key)) linked.set(key,new Map());
     const dates=linked.get(key);
-    const amount=t.type==='expense' ? t.amount : t.direction==='in' ? t.amount+t.interest : moneyForPayment(t);
+    const amount=t.type==='expense' ? t.amount : paymentTotal(t);
     dates.set(t.period,(dates.get(t.period)??0)+amount);
   }
   for(const [group,entries] of [['bill',s.rules],['debt',s.debts]]) {
@@ -179,11 +182,38 @@ export function planned(s,from,to,asOf=dateKey()) {
       for(const date of new Set([...upcoming,...paidDates.keys()])) {
         const paid=paidDates.get(date)??0;
         const done=(group==='bill' && paidDates.has(date)) || paid>=entry.amount || settled;
-        rows.push({group,entry,date,paid,done,left:done?0:Math.max(0,entry.amount-paid)});
+        let left=done?0:Math.max(0,entry.amount-paid);
+        if(group==='debt' && entry.usesPrincipal && balances[entry.id]!=null) left=Math.min(left,balances[entry.id]);
+        rows.push({group,entry,date,paid,done,left});
       }
     }
   }
   return rows.sort((a,b)=>a.date.localeCompare(b.date));
+}
+export function jarCommitments(s,day,asOf=monthEnd(day)) {
+  const result=Object.create(null);
+  const rows=planned(s,monthStart(day),monthEnd(day),asOf);
+  for(const row of rows) {
+    if(!row.entry.jar || row.done || (row.group==='debt' && row.entry.direction!=='out')) continue;
+    const totals=result[row.entry.jar]??={debt:0,bill:0};
+    totals[row.group]+=row.left;
+  }
+  return result;
+}
+
+// Reclassify simple payments chronologically after a correction. Keep legacy splits as entered.
+export function recalculatePayments(s,debtId) {
+  let principal;
+  for(const t of ordered(s.ledger.filter(row=>row.debt===debtId))) {
+    if(t.type==='debtOpen') principal=t.amount;
+    if(t.type!=='payment' || principal===undefined) continue;
+    if(t.extra!==undefined) {
+      const total=paymentTotal(t);
+      t.amount=Math.min(total,Math.max(0,principal));
+      t.extra=total-t.amount;
+    }
+    principal-=t.amount;
+  }
 }
 export function taskRows(s,from,to) {
   return s.tasks.flatMap(entry=>[...occurrences(entry,from,to)].map(date=>({
@@ -242,7 +272,7 @@ export function validate(s) {
   check(sumRates===0 || sumRates===10000,'Tổng tỷ lệ các hũ đang dùng phải bằng 100%.');
   for(const row of s.categories) check(['income','expense'].includes(row.type),'Danh mục không hợp lệ.');
   for(const row of s.debts) check(['in','out'].includes(row.direction) && str(row.kind) && str(row.party) &&
-    (!row.first || schedule(row) && num(row.amount,1)) && optional('accounts',row.account) && optional('jars',row.jar),'Khoản nợ hoặc lịch nợ không hợp lệ.');
+    (!row.first || schedule(row) && num(row.amount,1)) && (row.usesPrincipal===undefined || typeof row.usesPrincipal==='boolean' && (!row.usesPrincipal || row.first && row.repeat==='none')) && optional('accounts',row.account) && optional('jars',row.jar),'Khoản nợ hoặc lịch nợ không hợp lệ.');
   for(const row of s.rules) check(schedule(row) && num(row.amount,1) && exists('accounts',row.account) && optional('jars',row.jar) &&
     (!row.category || byId(s.categories,row.category)?.type==='expense'),'Khoản chi định kỳ không hợp lệ.');
   let volume=0;
@@ -277,7 +307,7 @@ export function validate(s) {
         debtOpening.add(t.debt);
         debtBalances.set(t.debt,t.amount);
       } else {
-        check(num(t.interest)&&num(t.fee)&&moneyForPayment(t)>0 && (!t.period || validDate(t.period)),'Khoản thanh toán nợ không hợp lệ.');
+        check(num(t.interest)&&num(t.fee)&&(t.extra===undefined || num(t.extra) && t.fee===0 && t.interest===0) && moneyForPayment(t)>0 && (!t.period || validDate(t.period)),'Khoản thanh toán nợ không hợp lệ.');
         const outstanding=debtBalances.get(t.debt);
         check(outstanding!==undefined && t.amount<=outstanding,'Tiền gốc vượt dư nợ tại thời điểm thanh toán hoặc khoản nợ chưa phát sinh.');
         debtBalances.set(t.debt,outstanding-t.amount);
@@ -293,7 +323,7 @@ export function validate(s) {
     check(Array.isArray(shares) && (!shares.length || ['opening','income','payment'].includes(t.type) && shares.reduce((n,r)=>n+(r?.rate??0),0)===10000 &&
       new Set(shares.map(row=>row?.id)).size===shares.length && shares.every(row=>object(row)&&exists('jars',row.id)&&num(row.rate,1,10000))), 'Tỷ lệ phân bổ giao dịch không hợp lệ.');
     const e=effects(t);
-    volume+=Math.abs(t.amount)+e.work+e.interest+Math.max(0,t.type==='payment'?t.interest:0);
+    volume+=Math.abs(t.amount)+e.work+e.interest+(t.type==='payment'?t.interest+(t.extra??0):0);
     check(Number.isSafeInteger(volume) && volume<=Number.MAX_SAFE_INTEGER/4,'Tổng giá trị giao dịch vượt phạm vi tính toán.');
   }
   check(opening.size===s.accounts.length && debtOpening.size===s.debts.length,'Thiếu giao dịch mở số dư hoặc ghi nhận nợ.');

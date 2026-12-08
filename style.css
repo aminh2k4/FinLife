@@ -202,3 +202,9 @@ body:has(dialog[open]){overflow:hidden}
   #frame{grid-template-columns:218px minmax(0,1fr);column-gap:36px}
   #nav{padding:12px}
 }
+.jar-projection{border-top:1px solid var(--line);padding-top:10px}
+.jar-projection .list{margin-top:6px}
+.jar-projection .item{padding-block:6px;font-size:.875rem}
+.jar-projection .item>div:last-child{max-width:55%;flex-basis:auto}
+.month-due{margin-bottom:10px;padding:9px 0;border-bottom:1px solid var(--line)}
+.payment-fields{margin-top:12px}
